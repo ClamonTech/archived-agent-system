@@ -1,6 +1,0 @@
-name: gpt-4o
-provider: openai
-model_id: gpt-4o
-description: "GPT-4o — OpenAI multimodal model"
-max_tokens: 4096
-temperature: 0.7

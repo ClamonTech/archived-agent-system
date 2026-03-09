@@ -1,6 +1,0 @@
-name: claude-opus
-provider: anthropic
-model_id: claude-opus-4-6
-description: "Claude Opus 4.6 — most capable, best for complex reasoning and code"
-max_tokens: 4096
-temperature: 0.7

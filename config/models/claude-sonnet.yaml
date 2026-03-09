@@ -1,6 +1,0 @@
-name: claude-sonnet
-provider: anthropic
-model_id: claude-sonnet-4-6
-description: "Claude Sonnet 4.6 — fast and capable, good default"
-max_tokens: 4096
-temperature: 0.7
