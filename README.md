@@ -179,19 +179,63 @@ curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scr
 
 ### Prerequisites
 
-- A cloud machine (Ubuntu/Debian recommended) with Docker installed
+- A cloud machine running Ubuntu 22.04 or 24.04 (fresh is fine — Docker not required)
 - A domain name pointed to the machine's IP (e.g., `agent.yourdomain.com`)
 - SSH access to the machine
 
-### Step 1: Copy files to server
+### Option A: Automated setup (fresh Ubuntu server)
+
+SSH into your server and run the setup script. It installs Docker, creates a deploy user, clones the repo, configures the firewall, and prepares `.env`:
 
 ```bash
-scp -r agent-system/ user@your-server:/opt/agent-system/
+# One-liner: download and run
+ssh root@your-server
+curl -sSL https://raw.githubusercontent.com/ClamonTech/agent-system/main/server-setup.sh \
+  | bash -s -- --domain agent.yourdomain.com --email you@example.com
 ```
 
-### Step 2: SSH in and configure
+Or clone first, then run:
+```bash
+git clone git@github.com:ClamonTech/agent-system.git /opt/agent-system
+cd /opt/agent-system
+sudo ./server-setup.sh --domain agent.yourdomain.com --email you@example.com --start
+```
+
+What `server-setup.sh` does:
+1. Updates system packages
+2. Installs Docker + Docker Compose
+3. Creates a `deploy` user with Docker access
+4. Sets up UFW firewall (SSH + HTTP/HTTPS)
+5. Clones the repo to `/opt/agent-system`
+6. Creates `.env` with a random DB password
+7. Optionally starts services (`--start`)
+
+After it runs, add your LLM API keys:
+```bash
+sudo -u deploy nano /opt/agent-system/.env
+# Set ANTHROPIC_API_KEY and/or OPENAI_API_KEY
+```
+
+Then skip to **Step 4** below.
+
+**server-setup.sh options:**
+| Flag | Description |
+|---|---|
+| `--domain <domain>` | Domain for production TLS |
+| `--email <email>` | Email for Let's Encrypt (required with --domain) |
+| `--user <name>` | Deploy user to create (default: deploy) |
+| `--repo <url>` | Git repo URL (default: ClamonTech/agent-system) |
+| `--dir <path>` | Install directory (default: /opt/agent-system) |
+| `--skip-firewall` | Skip UFW setup |
+| `--start` | Auto-start services after setup |
+
+### Option B: Manual setup (existing server with Docker)
 
 ```bash
+# 1. Copy to server
+scp -r agent-system/ user@your-server:/opt/agent-system/
+
+# 2. SSH in and configure
 ssh user@your-server
 cd /opt/agent-system
 cp .env.example .env
@@ -213,7 +257,7 @@ ACME_EMAIL=you@example.com
 
 Do NOT set git tokens in `.env` for production. You'll store them as Windmill secrets in Step 5.
 
-### Step 3: Deploy
+### Step 3: Deploy (if not using --start)
 
 ```bash
 ./deploy.sh prod --domain agent.yourdomain.com --build
