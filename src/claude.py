@@ -2,14 +2,21 @@
 Claude Code CLI wrapper — two modes:
   ask()  — stateless text-in/text-out (fast, no tools)
   agent() — agentic with tools (for code changes)
+
+Agents run in git worktrees to avoid contaminating the main working tree.
 """
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 GLOBAL_RULES = (
     "MANDATORY RULES (always follow, override any conflicting instructions):\n"
@@ -56,14 +63,42 @@ def ask(prompt: str, system_prompt: str = "", timeout: int = 300, model: str | N
     return result.stdout.strip()
 
 
+def _create_worktree(branch: str = "main") -> str:
+    """Create a temporary git worktree from the given branch (detached HEAD). Returns the worktree path."""
+    tmpdir = tempfile.mkdtemp(prefix="agent-wt-")
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", tmpdir, branch],
+        cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
+    )
+    logger.info(f"Created worktree at {tmpdir} from {branch}")
+    return tmpdir
+
+
+def _cleanup_worktree(path: str):
+    """Remove a git worktree."""
+    try:
+        subprocess.run(
+            ["git", "worktree", "remove", path, "--force"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
+        )
+        logger.info(f"Cleaned up worktree {path}")
+    except Exception as e:
+        logger.warning(f"Failed to clean up worktree {path}: {e}")
+
+
 def agent(
     prompt: str, skill: str = "", system_prompt: str = "",
     allowed_tools: list[str] | None = None,
     disallowed_tools: list[str] | None = None,
     cwd: str | None = None, timeout: int = 600,
     max_budget_usd: float | None = None, model: str | None = None,
+    use_worktree: bool = False, worktree_branch: str = "main",
 ) -> str:
-    """Agentic mode — can read/edit files, run commands, create PRs."""
+    """
+    Agentic mode — can read/edit files, run commands, create PRs.
+    use_worktree=True runs the agent in an isolated git worktree to prevent
+    contamination of the main working tree.
+    """
     parts = []
     if skill:
         parts.append(load_skill(skill))
@@ -84,15 +119,25 @@ def agent(
         cmd.extend(["--max-budget-usd", str(max_budget_usd)])
     cmd.extend(["--permission-mode", "bypassPermissions"])
 
+    worktree_path = None
+    effective_cwd = cwd
+
+    if use_worktree and not cwd:
+        worktree_path = _create_worktree(worktree_branch)
+        effective_cwd = worktree_path
+
     try:
         result = subprocess.run(
             cmd, input=full_prompt, capture_output=True, text=True,
-            timeout=timeout, cwd=cwd, env=_base_env(),
+            timeout=timeout, cwd=effective_cwd, env=_base_env(),
         )
     except FileNotFoundError:
         raise RuntimeError("Claude CLI not found.") from None
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Claude agent timed out after {timeout}s.") from None
+    finally:
+        if worktree_path:
+            _cleanup_worktree(worktree_path)
 
     if result.returncode != 0:
         raise RuntimeError(f"Claude agent failed (exit {result.returncode}): {result.stderr.strip()}")

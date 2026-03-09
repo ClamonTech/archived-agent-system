@@ -40,6 +40,7 @@ def run_coder(issue_context: str, repo_path: str | None = None) -> str:
         cwd=repo_path,
         timeout=300,
         model="sonnet",
+        use_worktree=True,
     )
 
 
@@ -51,6 +52,7 @@ def run_coder_fix(review_context: str, repo_path: str | None = None) -> str:
         cwd=repo_path,
         timeout=300,
         model="sonnet",
+        use_worktree=True,
     )
 
 
@@ -108,4 +110,5 @@ def run_refactor(context: str, repo_path: str | None = None) -> str:
         cwd=repo_path,
         timeout=300,
         model="sonnet",
+        use_worktree=True,
     )

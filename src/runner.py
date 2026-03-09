@@ -299,8 +299,19 @@ def run(repo: str, max_parallel: int = 5):
     start = time.time()
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}) ===")
     ensure_labels(repo)
+
+    # Phase 0+1 are sequential (both modify issue labels/state)
     requeue_changes_requested(repo, max_parallel)
     triage_and_work(repo, max_parallel)
-    review_completed(repo, max_parallel)
-    test_approved(repo, max_parallel)
+
+    # Phases 2+3 operate on disjoint issue sets — run in parallel
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_review = pool.submit(review_completed, repo, max_parallel)
+        f_test = pool.submit(test_approved, repo, max_parallel)
+        for f in as_completed([f_review, f_test]):
+            try:
+                f.result()
+            except Exception as e:
+                logger.error(f"Phase error: {e}")
+
     logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
