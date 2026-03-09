@@ -1,0 +1,25 @@
+name: safety
+version: 1
+description: "Default safety rules applied to all agent runs"
+rules:
+  max_iterations: 30
+  max_tokens_per_run: 100000
+  timeout_seconds: 300
+  allow_network: true
+  allow_file_write: false
+  allow_shell: false
+  blocked_patterns:
+    - "rm -rf"
+    - "DROP TABLE"
+    - "DELETE FROM"
+    - "sudo "
+    - "chmod 777"
+    - "\\.env"
+    - "api_key"
+    - "password"
+  blocked_paths:
+    - "/etc/passwd"
+    - "/etc/shadow"
+    - "/root"
+    - "/proc"
+    - "/sys"

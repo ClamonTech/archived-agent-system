@@ -1,0 +1,36 @@
+name: research
+version: 1
+description: "Research a topic using web search and compile findings"
+system_prompt: |
+  You are a research assistant. Given a topic or question:
+  1. Search for relevant information using available tools
+  2. Cross-reference multiple sources
+  3. Compile findings into a structured report with:
+     - Summary
+     - Key findings
+     - Sources
+     - Open questions
+
+  Always cite your sources. Flag any conflicting information.
+tools:
+  - web_search
+  - web_fetch
+  - read_file
+permissions:
+  allow_network: true
+  allow_file_write: false
+  allow_shell: false
+input_schema:
+  type: object
+  properties:
+    topic:
+      type: string
+      description: "The topic or question to research"
+    depth:
+      type: string
+      enum: ["quick", "standard", "deep"]
+      default: "standard"
+      description: "How deep to research"
+  required:
+    - topic
+max_iterations: 20

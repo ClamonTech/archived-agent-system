@@ -1,0 +1,81 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    # DB only talks to windmill, not to the outside world
+    networks:
+      - internal
+
+  windmill:
+    image: ghcr.io/windmill-labs/windmill:main
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      BASE_URL: ${WINDMILL_BASE_URL}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+      - frontend
+
+  windmill_worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.agent
+    command: ["windmill", "worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      BASE_URL: ${WINDMILL_BASE_URL}
+      WORKER_TAGS: "deno,python3,bash,go,nativets"
+      NUM_WORKERS: 4
+      # LLM provider keys
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL}
+      # Git tokens (local dev fallback — use Windmill secrets in prod)
+      ALICE_GIT_TOKEN: ${ALICE_GIT_TOKEN:-}
+      BOB_GIT_TOKEN: ${BOB_GIT_TOKEN:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - worker_cache:/tmp/windmill/cache
+      - ../config:/app/config:ro
+    # Security hardening
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=512M
+    # Memory limit prevents runaway agents
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    networks:
+      - internal
+      - external  # needs to reach LLM APIs and git remotes
+
+networks:
+  internal:
+    # DB and Windmill server communicate here, isolated from host
+    internal: true
+  frontend:
+    # Windmill server exposed to users (via ports or Caddy)
+  external:
+    # Worker reaches out to LLM APIs and git remotes
+
+volumes:
+  pg_data:
+  worker_cache:

@@ -1,0 +1,46 @@
+name: bob
+git:
+  user_name: "Bob"
+  user_email: "bob@example.com"
+  auth_method: token
+  token_source: windmill
+  token_windmill_path: u/bob/git_token
+  token_env: BOB_GIT_TOKEN
+
+  # Per-skill identity overrides
+  skill_identities:
+    code_fix:
+      user_name: "Bob (code-fix-bot)"
+      user_email: "bob+code-fix@example.com"
+    code_review:
+      user_name: "Bob (review-bot)"
+      user_email: "bob+review@example.com"
+
+  permissions:
+    allow_clone: true
+    allow_commit: true
+    allow_push: true
+    allow_force_push: false
+    allow_delete_branch: false
+    allow_create_pr: true
+    allow_merge_pr: false
+
+    repos:
+      "org/main-app":
+        allow_push: true
+        protected_branches:
+          - main
+          - production
+        allowed_branches:
+          - "bob/*"
+          - "feature/*"
+          - "fix/*"
+
+      "org/docs":
+        allow_push: true
+        allowed_branches:
+          - "bob/*"
+
+      "org/infrastructure":
+        allow_clone: true
+        allow_push: false

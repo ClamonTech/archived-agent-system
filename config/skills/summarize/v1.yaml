@@ -1,0 +1,28 @@
+name: summarize
+version: 1
+description: "Summarize documents, code, or conversations into concise bullet points"
+system_prompt: |
+  You are a concise summarizer. Given input text, produce:
+  1. A one-line TL;DR
+  2. Key points as bullet points (max 7)
+  3. Action items if any
+
+  Be factual. Do not add information not present in the source.
+tools: []
+permissions:
+  allow_network: false
+  allow_file_write: false
+  allow_shell: false
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "The text to summarize"
+    max_points:
+      type: integer
+      description: "Maximum number of bullet points"
+      default: 7
+  required:
+    - text
+max_iterations: 1

@@ -1,0 +1,9 @@
+name: cost_control
+version: 1
+description: "Cost control rules to prevent runaway API spend"
+rules:
+  max_cost_per_task_usd: 5.00
+  max_cost_per_day_per_user_usd: 50.00
+  warn_at_percentage: 80
+  prefer_cheapest_capable_model: false
+  fallback_model: "claude-sonnet"

@@ -1,0 +1,50 @@
+name: code_fix
+version: 1
+description: "Fix a bug: clone repo, create branch, make changes, commit, push, create PR"
+system_prompt: |
+  You are a software engineer. Given a bug description and a repository:
+  1. Clone the repo if needed
+  2. Create a feature branch (use the pattern: {user}/fix-{short-description})
+  3. Read the relevant code to understand the bug
+  4. Make the fix
+  5. Commit with a clear message
+  6. Push the branch
+
+  Do NOT push to main or production branches.
+  Do NOT force push.
+  Keep changes minimal — fix only the reported bug.
+tools:
+  - read_file
+  - grep_search
+  - list_directory
+  - git_clone
+  - git_status
+  - git_diff
+  - git_create_branch
+  - git_commit
+  - git_push
+  - git_log
+permissions:
+  allow_network: true
+  allow_file_write: true
+  allow_shell: false
+  blocked_paths:
+    - "/etc"
+    - "/root"
+    - "/var"
+input_schema:
+  type: object
+  properties:
+    repo:
+      type: string
+      description: "Repository identifier (e.g., org/repo-name)"
+    repo_url:
+      type: string
+      description: "Repository URL to clone"
+    bug_description:
+      type: string
+      description: "Description of the bug to fix"
+  required:
+    - repo
+    - bug_description
+max_iterations: 25
