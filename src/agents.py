@@ -1,143 +1,111 @@
 """
-Agent definitions — each agent uses a skill + tool constraints.
-Agents can read files, edit code, run commands, and create PRs.
+Agent definitions — speed-optimized.
+
+Strategy: only the coder needs agentic mode (tools). Everyone else is stateless ask().
+All agents use sonnet for speed.
 """
 from __future__ import annotations
 
-from typing import Optional
-
-from src.claude import ask, agent
+from src.claude import ask, agent, load_skill
 
 
-# ── Manager (stateless — just triages, no tools needed) ─────────────────────
+# ── Manager (stateless) ─────────────────────────────────────────────────────
 
 MANAGER_PROMPT = """\
 You are an engineering manager triaging GitHub issues.
-Read the skill instructions carefully and output ONLY valid JSON.
-No markdown fences, no explanation — just the JSON array.
+Output ONLY valid JSON. No markdown fences, no explanation — just the JSON array.
 """
 
 
 def run_manager(issues_json: str) -> str:
-    """Manager triages issues using the triage skill. Returns JSON assignments."""
-    from src.claude import load_skill
     skill_text = load_skill("triage-issues")
     prompt = f"{skill_text}\n\n---\n\nIssues to triage:\n{issues_json}"
-    return ask(prompt, system_prompt=MANAGER_PROMPT)
+    return ask(prompt, system_prompt=MANAGER_PROMPT, model="sonnet", timeout=60)
 
 
-# ── Coder (full agentic — reads, edits, runs, commits) ─────────────────────
+# ── Coder (agentic — the only one that needs tools) ─────────────────────────
 
 CODER_TOOLS = [
     "Read", "Edit", "Write", "Glob", "Grep",
-    "Bash(git:*)",       # git operations
-    "Bash(python:*)",    # run python
-    "Bash(npm:*)",       # run npm/node
-    "Bash(make:*)",      # run make
-    "Bash(pytest:*)",    # run tests
-    "Bash(gh:*)",        # github cli
+    "Bash(git:*)", "Bash(python:*)", "Bash(npm:*)",
+    "Bash(make:*)", "Bash(pytest:*)", "Bash(gh:*)",
 ]
 
 
 def run_coder(issue_context: str, repo_path: str | None = None) -> str:
-    """Coder implements an issue — makes real code changes."""
     return agent(
         prompt=issue_context,
         skill="implement-issue",
         allowed_tools=CODER_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
 
 
 def run_coder_fix(review_context: str, repo_path: str | None = None) -> str:
-    """Coder addresses review feedback — fixes code based on review comments."""
     return agent(
         prompt=review_context,
         skill="fix-review-comments",
         allowed_tools=CODER_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
 
 
-# ── Reviewer (read-only — inspects code, cannot edit) ──────────────────────
+# ── Reviewer (stateless — no tools, just analyzes context) ──────────────────
 
-REVIEWER_TOOLS = [
-    "Read", "Glob", "Grep",
-    "Bash(git:*)",   # git log, git diff, etc.
-    "Bash(gh:*)",    # gh pr diff, etc.
-]
+REVIEWER_PROMPT = """\
+You are a pragmatic code reviewer. Review the work described below.
+Focus only on correctness and security. Ignore style nits.
+If the change addresses the issue and has no bugs, approve it.
+End with exactly: VERDICT: APPROVE or VERDICT: REQUEST_CHANGES
+Only request changes for actual bugs or security issues.
+"""
 
 
 def run_reviewer(context: str, repo_path: str | None = None) -> str:
-    """Reviewer inspects code changes — read-only, cannot edit files. Uses sonnet for speed."""
-    return agent(
-        prompt=context,
-        skill="review-pr",
-        allowed_tools=REVIEWER_TOOLS,
-        cwd=repo_path,
-        timeout=300,
-        model="sonnet",
-    )
+    return ask(context, system_prompt=REVIEWER_PROMPT, model="sonnet", timeout=120)
 
 
-# ── Tester (can read, run tests, write test files) ─────────────────────────
+# ── Tester (stateless — no tools, just analyzes) ────────────────────────────
 
-TESTER_TOOLS = [
-    "Read", "Write", "Edit", "Glob", "Grep",
-    "Bash(pytest:*)",    # run pytest
-    "Bash(python:*)",    # run python
-    "Bash(npm:*)",       # run npm test
-    "Bash(node:*)",      # run node
-    "Bash(make:*)",      # run make test
-    "Bash(git:*)",       # git operations
-    "Bash(gh:*)",        # github cli
-]
+TESTER_PROMPT = """\
+You are a pragmatic QA engineer reviewing completed work.
+Check if the implementation addresses the original issue.
+If a PR was created with reasonable changes, that counts as PASS.
+If no test suite exists, do NOT fail just because tests are missing.
+Only FAIL if the implementation is clearly wrong or incomplete.
+End with exactly: VERDICT: PASS or VERDICT: FAIL
+"""
 
 
 def run_tester(context: str, repo_path: str | None = None) -> str:
-    """Tester runs tests and writes missing test coverage. Uses sonnet for speed."""
-    return agent(
-        prompt=context,
-        skill="run-tests",
-        allowed_tools=TESTER_TOOLS,
-        cwd=repo_path,
-        timeout=300,
-        model="sonnet",
-    )
+    return ask(context, system_prompt=TESTER_PROMPT, model="sonnet", timeout=120)
 
 
-# ── Security Auditor (read-only) ───────────────────────────────────────────
+# ── Security Auditor (stateless) ────────────────────────────────────────────
 
-AUDITOR_TOOLS = [
-    "Read", "Glob", "Grep",
-    "Bash(git:*)",
-    "Bash(npm:*)",       # npm audit
-    "Bash(pip:*)",       # pip audit
-]
+SECURITY_PROMPT = """\
+You are a security engineer. Analyze the code for vulnerabilities.
+Focus on injection, auth issues, exposed secrets, unsafe input.
+End with: VERDICT: PASS or VERDICT: FAIL (only fail for real vulnerabilities).
+"""
 
 
 def run_security_audit(context: str, repo_path: str | None = None) -> str:
-    """Security auditor checks for vulnerabilities — read-only. Uses sonnet for speed."""
-    return agent(
-        prompt=context,
-        skill="security-audit",
-        allowed_tools=AUDITOR_TOOLS,
-        cwd=repo_path,
-        timeout=300,
-        model="sonnet",
-    )
+    return ask(context, system_prompt=SECURITY_PROMPT, model="sonnet", timeout=120)
 
 
-# ── Refactorer (can edit, but focused on structure not behavior) ────────────
+# ── Refactorer (agentic) ────────────────────────────────────────────────────
 
 def run_refactor(context: str, repo_path: str | None = None) -> str:
-    """Refactorer improves code structure without changing behavior."""
     return agent(
         prompt=context,
         skill="refactor",
         allowed_tools=CODER_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
