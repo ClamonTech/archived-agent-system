@@ -66,6 +66,30 @@ def get_label_names(issue: dict) -> set:
     return {l["name"] for l in issue.get("labels", [])}
 
 
+# ── Phase 0: Re-queue changes-requested issues ──────────────────────────────
+
+def requeue_changes_requested(repo: str, max_parallel: int):
+    """Phase 0: issues with changes-requested get re-assigned to coder automatically."""
+    all_issues = gh.list_open_issues(repo)
+    to_fix = [i for i in all_issues if LABEL_CHANGES_REQUESTED in get_label_names(i)]
+
+    if not to_fix:
+        return
+
+    logger.info(f"Phase 0: re-queuing {len(to_fix)} issues with changes requested")
+
+    for issue in to_fix:
+        issue["_agent"] = "coder"
+
+    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+        futures = {pool.submit(process_issue, repo, issue): issue for issue in to_fix}
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except Exception as e:
+                logger.error(f"Phase 0 error: {e}")
+
+
 # ── Phase 1: Triage + Work ──────────────────────────────────────────────────
 
 def process_issue(repo: str, issue: dict):
@@ -77,9 +101,21 @@ def process_issue(repo: str, issue: dict):
 
     logger.info(f"  [work] #{number} → {agent_type}: {title}")
 
+    # Clean up old labels
+    for label in [LABEL_CHANGES_REQUESTED, LABEL_NEEDS_REVIEW, LABEL_NEEDS_TEST]:
+        gh.remove_label(repo, number, label)
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
-    issue_prompt = f"Issue #{number}: {title}\n\n{body}"
+    # Build context — include previous comments for re-queued issues
+    full_issue = gh.get_issue(repo, number)
+    comments = full_issue.get("comments", [])
+    prev_context = ""
+    if comments:
+        prev_context = "\n\nPrevious agent comments:\n" + "\n---\n".join(
+            c.get("body", "")[-500:] for c in comments[-3:]  # last 3 comments, truncated
+        )
+
+    issue_prompt = f"Issue #{number}: {title}\n\n{body}{prev_context}"
 
     try:
         if agent_type == "coder":
@@ -116,7 +152,7 @@ def triage_and_work(repo: str, max_parallel: int):
         i for i in all_issues
         if not get_label_names(i) & {
             LABEL_IN_PROGRESS, LABEL_NEEDS_REVIEW, LABEL_NEEDS_TEST,
-            LABEL_DONE, LABEL_CHANGES_REQUESTED,
+            LABEL_DONE,
         }
     ]
 
@@ -306,23 +342,27 @@ def test_approved(repo: str, max_parallel: int):
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-def run(repo: str, max_parallel: int = 2):
+def run(repo: str, max_parallel: int = 5):
     """
     Full run cycle:
+      Phase 0: Re-queue issues with changes-requested → coder fixes them
       Phase 1: Triage new issues → worker agents do work
       Phase 2: Reviewer checks completed work
       Phase 3: Tester validates approved work → close if passed
 
     Each cron run advances issues through the pipeline.
     An issue goes: open → in-progress → needs-review → needs-test → done/closed
-    If rejected at any stage, it gets "changes-requested" and the coder picks it up next run.
+    If rejected at any stage, it gets "changes-requested" and coder picks it up next run.
     """
     start = time.time()
-    logger.info(f"=== Run started for {repo} ===")
+    logger.info(f"=== Run started for {repo} (max_parallel={max_parallel}) ===")
 
     ensure_labels(repo)
 
-    # Phase 1: new work
+    # Phase 0: re-process issues that got changes requested
+    requeue_changes_requested(repo, max_parallel)
+
+    # Phase 1: triage and work on new issues
     triage_and_work(repo, max_parallel)
 
     # Phase 2: review completed work

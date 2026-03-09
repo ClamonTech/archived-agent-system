@@ -71,13 +71,14 @@ REVIEWER_TOOLS = [
 
 
 def run_reviewer(context: str, repo_path: str | None = None) -> str:
-    """Reviewer inspects code changes — read-only, cannot edit files."""
+    """Reviewer inspects code changes — read-only, cannot edit files. Uses sonnet for speed."""
     return agent(
         prompt=context,
         skill="review-pr",
         allowed_tools=REVIEWER_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
 
 
@@ -96,13 +97,14 @@ TESTER_TOOLS = [
 
 
 def run_tester(context: str, repo_path: str | None = None) -> str:
-    """Tester runs tests and writes missing test coverage."""
+    """Tester runs tests and writes missing test coverage. Uses sonnet for speed."""
     return agent(
         prompt=context,
         skill="run-tests",
         allowed_tools=TESTER_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
 
 
@@ -117,13 +119,14 @@ AUDITOR_TOOLS = [
 
 
 def run_security_audit(context: str, repo_path: str | None = None) -> str:
-    """Security auditor checks for vulnerabilities — read-only."""
+    """Security auditor checks for vulnerabilities — read-only. Uses sonnet for speed."""
     return agent(
         prompt=context,
         skill="security-audit",
         allowed_tools=AUDITOR_TOOLS,
         cwd=repo_path,
-        timeout=600,
+        timeout=300,
+        model="sonnet",
     )
 
 

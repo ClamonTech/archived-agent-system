@@ -86,10 +86,12 @@ def agent(
     cwd: str | None = None,
     timeout: int = 600,
     max_budget_usd: float | None = None,
+    model: str | None = None,
 ) -> str:
     """
     Agentic mode — Claude can read/edit files, run commands, etc.
     Use skill= to load a skill prompt template that gets prepended.
+    Use model= to pick a faster model (e.g. "sonnet" for review/test).
     """
     # Build the full prompt with skill context
     parts = []
@@ -100,6 +102,9 @@ def agent(
 
     cmd = ["claude", "-p", "--output-format", "text"]
     cmd.extend(["--append-system-prompt", GLOBAL_RULES])
+
+    if model:
+        cmd.extend(["--model", model])
 
     if system_prompt:
         cmd.extend(["--system-prompt", system_prompt])
@@ -116,15 +121,24 @@ def agent(
     # Skip permission prompts — agents run unattended
     cmd.extend(["--permission-mode", "bypassPermissions"])
 
-    result = subprocess.run(
-        cmd,
-        input=full_prompt,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=cwd,
-        env=_base_env(),
-    )
+    try:
+        result = subprocess.run(
+            cmd,
+            input=full_prompt,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=cwd,
+            env=_base_env(),
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "Claude CLI not found. Install it and run 'claude login' first."
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Claude CLI timed out after {timeout}s."
+        ) from None
 
     if result.returncode != 0:
         raise RuntimeError(
