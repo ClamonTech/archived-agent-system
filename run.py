@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
 """
-Entry point — run the agent crew.
+Entry point — run the agent system.
 
 Usage:
-    python run.py                     # work on current directory
-    python run.py /path/to/repo       # work on a specific repo
+    python run.py owner/repo                # process issues once
+    python run.py owner/repo --max-parallel 3  # run up to 3 agents at once
 
-Designed to be called by cron:
-    */30 * * * * cd /opt/agent-system && python run.py /path/to/repo >> logs/cron.log 2>&1
+Cron example (every 30 min):
+    */30 * * * * cd /opt/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
 """
 
+import argparse
+import os
 import sys
 
-from src.crew import run_crew
+from src.runner import run
 
 
 def main():
-    repo_path = sys.argv[1] if len(sys.argv) > 1 else "."
-    print(f"Starting crew run on: {repo_path}")
-    result = run_crew(repo_path)
-    print(f"Done.\n{result}")
+    parser = argparse.ArgumentParser(description="Run the agent system")
+    parser.add_argument("repo", help="GitHub repo (owner/repo)")
+    parser.add_argument("--max-parallel", type=int, default=2, help="Max parallel agents (default: 2)")
+    args = parser.parse_args()
+
+    os.makedirs("logs", exist_ok=True)
+    run(repo=args.repo, max_parallel=args.max_parallel)
 
 
 if __name__ == "__main__":
