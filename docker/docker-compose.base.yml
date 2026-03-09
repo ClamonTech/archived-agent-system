@@ -53,6 +53,8 @@ services:
     volumes:
       - worker_cache:/tmp/windmill/cache
       - ../config:/app/config:ro
+      # Mount Claude Code credentials (for claude-code model provider)
+      - ${CLAUDE_CONFIG_DIR:-/home/deploy/.claude}:/root/.claude:ro
     # Security hardening
     security_opt:
       - no-new-privileges:true

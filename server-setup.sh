@@ -93,14 +93,14 @@ if [ -n "$DOMAIN" ] && [ -z "$ACME_EMAIL" ]; then
 fi
 
 # ============================================================================
-step "1/7 — Updating system packages"
+step "1/8 — Updating system packages"
 # ============================================================================
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get upgrade -y -qq
 
 # ============================================================================
-step "2/7 — Installing Docker"
+step "2/8 — Installing Docker"
 # ============================================================================
 if command -v docker &>/dev/null; then
     info "Docker already installed: $(docker --version)"
@@ -150,7 +150,7 @@ else
 fi
 
 # ============================================================================
-step "3/7 — Creating deploy user"
+step "3/8 — Creating deploy user"
 # ============================================================================
 if id "$DEPLOY_USER" &>/dev/null; then
     info "User '$DEPLOY_USER' already exists"
@@ -165,7 +165,7 @@ usermod -aG docker "$DEPLOY_USER"
 info "User '$DEPLOY_USER' added to docker group"
 
 # ============================================================================
-step "4/7 — Setting up firewall"
+step "4/8 — Setting up firewall"
 # ============================================================================
 if $SKIP_FIREWALL; then
     warn "Skipping firewall setup (--skip-firewall)"
@@ -192,7 +192,7 @@ else
 fi
 
 # ============================================================================
-step "5/7 — Cloning repository"
+step "5/8 — Cloning repository"
 # ============================================================================
 # Install git if missing
 apt-get install -y -qq git
@@ -218,7 +218,7 @@ fi
 chown -R "$DEPLOY_USER:$DEPLOY_USER" "$INSTALL_DIR"
 
 # ============================================================================
-step "6/7 — Configuring environment"
+step "6/8 — Configuring environment"
 # ============================================================================
 ENV_FILE="$INSTALL_DIR/.env"
 
@@ -250,7 +250,27 @@ else
 fi
 
 # ============================================================================
-step "7/7 — Final setup"
+step "7/8 — Installing Claude Code CLI"
+# ============================================================================
+if command -v node &>/dev/null; then
+    info "Node.js already installed: $(node --version)"
+else
+    info "Installing Node.js..."
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+    apt-get install -y -qq nodejs
+    info "Node.js installed: $(node --version)"
+fi
+
+if command -v claude &>/dev/null; then
+    info "Claude Code already installed"
+else
+    info "Installing Claude Code CLI..."
+    npm install -g @anthropic-ai/claude-code
+    info "Claude Code installed"
+fi
+
+# ============================================================================
+step "8/8 — Final setup"
 # ============================================================================
 
 # Make deploy.sh executable
@@ -291,8 +311,9 @@ fi
 echo ""
 echo "  Next steps:"
 echo ""
-echo "  1. Add your LLM API keys:"
-echo "     sudo -u $DEPLOY_USER nano $INSTALL_DIR/.env"
+echo "  1. Authenticate Claude Code (uses your Claude subscription):"
+echo "     sudo -u $DEPLOY_USER claude login"
+echo "     Or add API keys: sudo -u $DEPLOY_USER nano $INSTALL_DIR/.env"
 echo ""
 
 if ! $AUTO_START; then

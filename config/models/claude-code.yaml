@@ -1,0 +1,6 @@
+name: claude-code
+provider: claude-code
+model_id: claude-code
+description: "Claude Code CLI — uses your Claude subscription, no API key needed"
+max_tokens: 4096
+temperature: 0.7

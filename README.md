@@ -5,6 +5,25 @@ A model-agnostic, multi-user, multi-project agent runner built on Windmill and P
 Windmill handles: authentication, API, job queuing, status tracking, UI.
 Agent code handles: LLM interaction, tool execution, permission enforcement.
 
+## Table of Contents
+
+- [Architecture](#architecture)
+- [LLM Providers](#llm-providers)
+- [Deploy Locally](#deploy-locally)
+- [Deploy to Production](#deploy-to-production)
+  - [Option A: Automated Setup](#option-a-automated-setup-fresh-ubuntu-server)
+  - [Option B: Manual Setup](#option-b-manual-setup-existing-server-with-docker)
+  - [Deploy Key Setup (Private Repos)](#deploy-key-setup-private-repos)
+- [Common Operations](#common-operations)
+- [Auth and API](#auth-and-api)
+- [Concepts Reference](#concepts-reference)
+- [Upgrading](#upgrading)
+- [Troubleshooting](#troubleshooting)
+- [Environment Variables](#environment-variables)
+- [deploy.sh Reference](#deploysh-reference)
+
+---
+
 ## Architecture
 
 ```
@@ -38,120 +57,106 @@ agent-system/
 ├── scripts/
 │   └── manage.py                    # CLI for managing shared configs
 ├── deploy.sh                        # Single entry point for local/prod deploy
+├── server-setup.sh                  # Automated Ubuntu server setup
 ├── .env.example                     # Environment template
 └── README.md
 ```
 
 ---
 
-## How to Deploy Locally (Step by Step)
+## LLM Providers
+
+Two ways to connect to an LLM:
+
+| Provider | Model name | Auth | Cost |
+|---|---|---|---|
+| **Claude Code** | `claude-code` | `claude login` (subscription) | Included in Claude Max ($100/mo) |
+| **Anthropic API** | `claude-sonnet`, `claude-opus` | `ANTHROPIC_API_KEY` | Pay-per-use |
+| **OpenAI API** | `gpt-4o` | `OPENAI_API_KEY` | Pay-per-use |
+| **Ollama** | `ollama-llama3` | None (local) | Free |
+
+**Claude Code** is the simplest — it uses your Claude subscription, no API key needed. Just run `claude login` on the machine and use `model: "claude-code"` in API calls.
+
+---
+
+## Deploy Locally
 
 ### Prerequisites
 
 - Docker and Docker Compose installed
-- At least one LLM API key (Anthropic, OpenAI, or local Ollama)
+- Claude subscription (for `claude-code` model) or an LLM API key
 
-### Step 1: Configure environment
+### 1. Configure environment
 
 ```bash
 cd agent-system
 cp .env.example .env
 ```
 
-Open `.env` in an editor and set at least one LLM key:
-
+**Option A: Claude Code (subscription)** — no API key needed:
 ```bash
-# Pick one or more:
+claude login   # authenticate with your Claude subscription
+```
+Set `CLAUDE_CONFIG_DIR` in `.env` to your `~/.claude` path (or leave blank for default).
+
+**Option B: API keys** — edit `.env`:
+```bash
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
+```
 
-# Change the default database password:
+Either way, set a strong database password:
+```bash
 POSTGRES_PASSWORD=your_secure_password
 DATABASE_URL=postgres://windmill:your_secure_password@db:5432/windmill
 ```
 
-If you want agents to use git tools locally, also set:
-```bash
-ALICE_GIT_TOKEN=ghp_...
-BOB_GIT_TOKEN=ghp_...
-```
-
-### Step 2: Start services
+### 2. Start services
 
 ```bash
 ./deploy.sh local -d --build
 ```
 
-This starts:
-- Postgres (database)
-- Windmill server (UI + API on port 8000)
-- Windmill worker (runs agent scripts, has your agent code baked in)
-
-Wait ~30 seconds for everything to initialize. Check with:
+Wait ~30 seconds for initialization. Check with:
 ```bash
 ./deploy.sh status
 ```
 
-All 3 services should show as "running".
+### 3. Log into Windmill
 
-### Step 3: Log into Windmill
-
-Open http://localhost:8000 in your browser.
-
-Default admin credentials:
+Open http://localhost:8000. Default credentials:
 - Email: `admin@windmill.dev`
 - Password: `changeme`
 
-**Change the admin password immediately** after first login.
+**Change the admin password immediately.**
 
-### Step 4: Create users
+### 4. Create users
 
-In the Windmill UI:
+In the Windmill UI: Settings → Users → Add user.
 
-1. Click the gear icon (Settings) in the sidebar
-2. Go to **Users** tab
-3. Click **Add user**
-4. Create user `alice` with email `alice@example.com`
-5. Create user `bob` with email `bob@example.com`
-6. Assign both to the `default` workspace
+Create `alice` and `bob` (or whatever matches your `config/users/*.yaml` files). The email prefix must match the YAML filename — `alice@example.com` maps to `config/users/alice.yaml`.
 
-Each user config must match a YAML file in `config/users/`. The username part of the email (before `@`) must match the filename:
-- `alice@example.com` → `config/users/alice.yaml`
-- `bob@example.com` → `config/users/bob.yaml`
+### 5. Create API tokens
 
-### Step 5: Create API tokens
+Each user: log in → user icon → Tokens → Create token. Save it.
 
-Each user needs a token to call the API:
-
-1. Log in as alice
-2. Click your user icon → **Tokens**
-3. Click **Create token** → copy it → save it somewhere safe
-4. Repeat for bob
-
-### Step 6: Push agent scripts to Windmill
-
-You need the admin token from Step 5 (or create one as admin).
+### 6. Push agent scripts to Windmill
 
 ```bash
-pip install wmill  # if not installed
+pip install wmill
 ./windmill/setup.sh http://localhost:8000 YOUR_ADMIN_TOKEN
 ```
 
-This registers the agent scripts in Windmill. They are now callable via API.
-
-### Step 7: Verify it works
+### 7. Verify
 
 ```bash
-# List what's available
 curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scripts/list_available \
   -H "Authorization: Bearer ALICE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{}' | python -m json.tool
 ```
 
-You should see the 4 models, 4 skills, and 2 rules.
-
-### Step 8: Run your first agent task
+### 8. Run your first agent task
 
 ```bash
 curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scripts/run_agent \
@@ -159,12 +164,15 @@ curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scr
   -H "Content-Type: application/json" \
   -d '{
     "skill": "summarize",
-    "model": "claude-sonnet",
-    "task_input": {"text": "Windmill is an open-source workflow engine that supports Python, TypeScript, Go, and Bash scripts. It has built-in auth, job queuing, and a web UI."}
+    "model": "claude-code",
+    "task_input": {"text": "Windmill is an open-source workflow engine."}
   }' | python -m json.tool
 ```
 
-### Step 9: Check permissions (optional)
+> Use `"model": "claude-code"` for subscription, or `"claude-sonnet"` / `"gpt-4o"` for API keys.
+```
+
+### 9. Check permissions (optional)
 
 ```bash
 curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scripts/check_permissions \
@@ -175,31 +183,25 @@ curl -s -X POST http://localhost:8000/api/w/default/jobs/run_wait_result/p/f/scr
 
 ---
 
-## How to Deploy to Production (Step by Step)
+## Deploy to Production
 
 ### Prerequisites
 
-- A cloud machine running Ubuntu 22.04 or 24.04 (fresh is fine — Docker not required)
-- A domain name pointed to the machine's IP (e.g., `agent.yourdomain.com`)
+- A cloud machine running Ubuntu 22.04 or 24.04
 - SSH access to the machine
+- A domain name pointed to the machine's IP (for TLS), or use without a domain for HTTP-only
 
 ### Option A: Automated setup (fresh Ubuntu server)
 
-SSH into your server and run the setup script. It installs Docker, creates a deploy user, clones the repo, configures the firewall, and prepares `.env`:
+SSH into your server and run:
 
-```bash
-# One-liner: download and run
-ssh root@your-server
-curl -sSL https://raw.githubusercontent.com/ClamonTech/agent-system/main/server-setup.sh \
-  | bash -s -- --domain agent.yourdomain.com --email you@example.com
-```
-
-Or clone first, then run:
 ```bash
 git clone git@github.com:ClamonTech/agent-system.git /opt/agent-system
 cd /opt/agent-system
 sudo ./server-setup.sh --domain agent.yourdomain.com --email you@example.com --start
 ```
+
+> **Private repo?** You need a deploy key first. See [Deploy Key Setup](#deploy-key-setup-private-repos) below.
 
 What `server-setup.sh` does:
 1. Updates system packages
@@ -210,15 +212,16 @@ What `server-setup.sh` does:
 6. Creates `.env` with a random DB password
 7. Optionally starts services (`--start`)
 
-After it runs, add your LLM API keys:
+After it runs, authenticate Claude Code (or add API keys):
 ```bash
-sudo -u deploy nano /opt/agent-system/.env
-# Set ANTHROPIC_API_KEY and/or OPENAI_API_KEY
+sudo -u deploy claude login          # uses your Claude subscription
+# OR: sudo -u deploy nano /opt/agent-system/.env   # set API keys
 ```
 
 Then skip to **Step 4** below.
 
 **server-setup.sh options:**
+
 | Flag | Description |
 |---|---|
 | `--domain <domain>` | Domain for production TLS |
@@ -232,44 +235,33 @@ Then skip to **Step 4** below.
 ### Option B: Manual setup (existing server with Docker)
 
 ```bash
-# 1. Copy to server
-scp -r agent-system/ user@your-server:/opt/agent-system/
-
-# 2. SSH in and configure
+# 1. Clone to server (requires deploy key for private repos)
 ssh user@your-server
+git clone git@github.com:ClamonTech/agent-system.git /opt/agent-system
 cd /opt/agent-system
+
+# 2. Configure
 cp .env.example .env
 ```
 
 Edit `.env`:
 ```bash
-# Database (use a strong password)
 POSTGRES_PASSWORD=a_very_strong_password_here
 DATABASE_URL=postgres://windmill:a_very_strong_password_here@db:5432/windmill
-
-# LLM keys
 ANTHROPIC_API_KEY=sk-ant-...
-
-# Production
 DOMAIN=agent.yourdomain.com
 ACME_EMAIL=you@example.com
 ```
 
-Do NOT set git tokens in `.env` for production. You'll store them as Windmill secrets in Step 5.
+Do NOT set git tokens in `.env` for production — use Windmill secrets instead (Step 5).
 
-### Step 3: Deploy (if not using --start)
+### Step 3: Deploy
 
 ```bash
 ./deploy.sh prod --domain agent.yourdomain.com --build
 ```
 
-This starts:
-- Postgres
-- Windmill server
-- Windmill worker
-- Caddy (reverse proxy, auto-provisions TLS from Let's Encrypt)
-
-Caddy will automatically get an HTTPS certificate. Verify with:
+Caddy will automatically provision a TLS certificate. Verify:
 ```bash
 ./deploy.sh status
 ```
@@ -280,8 +272,8 @@ Open `https://agent.yourdomain.com` in your browser.
 
 1. Log in as admin (`admin@windmill.dev` / `changeme`)
 2. **Change the admin password**
-3. Create users: alice, bob (Settings → Users)
-4. Each user: log in, go to Tokens, create a token
+3. Create users (Settings → Users)
+4. Each user: log in → create a token
 
 Push agent scripts:
 ```bash
@@ -291,27 +283,18 @@ pip install wmill
 
 ### Step 5: Store git tokens as Windmill secrets
 
-This is the secure way — tokens are encrypted in Postgres.
-
-For each user, in the Windmill UI:
+In the Windmill UI:
 
 1. Go to **Variables** in the sidebar
 2. Click **Add variable**
-3. Fill in:
-   - Path: `u/alice/git_token`
-   - Value: `ghp_xxxx` (the user's GitHub PAT)
-   - **Check "Secret"** (this encrypts it)
-4. Click Save
-5. Repeat for bob: path `u/bob/git_token`
+3. Path: `u/alice/git_token`, Value: `ghp_xxxx`, check **Secret**
+4. Save. Repeat for each user.
 
-The agent code automatically reads these via `wmill.get_variable()` at runtime.
+The agent reads these via `wmill.get_variable()` at runtime.
 
 ### Step 6: Verify
 
-From your local machine (or anywhere with internet access):
-
 ```bash
-# Test the API
 curl -s -X POST https://agent.yourdomain.com/api/w/default/jobs/run_wait_result/p/f/scripts/run_agent \
   -H "Authorization: Bearer ALICE_TOKEN" \
   -H "Content-Type: application/json" \
@@ -325,7 +308,6 @@ curl -s -X POST https://agent.yourdomain.com/api/w/default/jobs/run_wait_result/
 ### Step 7: Monitor
 
 ```bash
-# On the server:
 ./deploy.sh logs                    # all services
 ./deploy.sh logs windmill_worker    # agent execution logs
 ./deploy.sh status                  # service health
@@ -335,12 +317,53 @@ Jobs are also visible in the Windmill UI under **Runs**.
 
 ---
 
+## Deploy Key Setup (Private Repos)
+
+If the repository is private, the server needs a **deploy key** to clone it via SSH. This is more secure than using a personal access token.
+
+### 1. Generate a deploy key on the server
+
+```bash
+ssh ubuntu@your-server
+sudo -u deploy ssh-keygen -t ed25519 -C "deploy-key-agent-system" -f /home/deploy/.ssh/id_ed25519 -N ""
+```
+
+### 2. Print the public key
+
+```bash
+sudo -u deploy cat /home/deploy/.ssh/id_ed25519.pub
+```
+
+Copy the output.
+
+### 3. Add it to GitHub
+
+1. Go to your repo on GitHub → **Settings** → **Deploy keys**
+2. Click **Add deploy key**
+3. Title: `agent-system-server`
+4. Paste the public key
+5. Check **Allow write access** if the agents need to push
+6. Click **Add key**
+
+### 4. Verify
+
+```bash
+sudo -u deploy ssh -T git@github.com
+# Expected: "Hi ClamonTech/agent-system! You've successfully authenticated..."
+```
+
+Now you can clone the private repo:
+```bash
+sudo -u deploy git clone git@github.com:ClamonTech/agent-system.git /opt/agent-system
+```
+
+---
+
 ## Common Operations
 
 ### Run an agent task (async)
 
 ```bash
-# Submit — returns job ID immediately
 JOB_ID=$(curl -s -X POST https://<domain>/api/w/default/jobs/run/p/f/scripts/run_agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -352,15 +375,13 @@ JOB_ID=$(curl -s -X POST https://<domain>/api/w/default/jobs/run/p/f/scripts/run
 
 echo "Job: $JOB_ID"
 
-# Poll for result
 curl -s https://<domain>/api/w/default/jobs/get/$JOB_ID \
   -H "Authorization: Bearer $TOKEN" | python -m json.tool
 ```
 
-### Run an agent task (sync — wait for result)
+### Run an agent task (sync)
 
 ```bash
-# Use run_wait_result instead of run — blocks until done
 curl -s -X POST https://<domain>/api/w/default/jobs/run_wait_result/p/f/scripts/run_agent \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -373,7 +394,6 @@ curl -s -X POST https://<domain>/api/w/default/jobs/run_wait_result/p/f/scripts/
 
 ### Add a new model
 
-Create a YAML file:
 ```yaml
 # config/models/gemini-pro.yaml
 name: gemini-pro
@@ -384,12 +404,11 @@ max_tokens: 4096
 temperature: 0.7
 ```
 
-Place it in `config/models/`. It's available immediately (config is mounted read-only into the worker).
+Available immediately — config is mounted read-only into the worker.
 
 ### Add a new skill
 
 ```bash
-# Create the skill directory and version file
 mkdir -p config/skills/my_skill
 cat > config/skills/my_skill/v1.yaml << 'EOF'
 name: my_skill
@@ -418,20 +437,15 @@ cp config/skills/code_review/v1.yaml config/skills/code_review/v2.yaml
 
 ### Add a new user
 
-1. Create `config/users/charlie.yaml` (copy from alice.yaml, change names)
-2. Create the user in Windmill UI (Settings → Users)
-3. Store their git token as a Windmill secret: `u/charlie/git_token`
+1. Create `config/users/charlie.yaml` (copy from alice.yaml, edit)
+2. Create user in Windmill UI (Settings → Users)
+3. Store git token as Windmill secret: `u/charlie/git_token`
 
 ### Rebuild after code changes
 
 ```bash
-# Local
 ./deploy.sh stop
-./deploy.sh local -d --build
-
-# Production
-./deploy.sh stop
-./deploy.sh prod --domain agent.yourdomain.com --build
+./deploy.sh local -d --build       # or: prod --domain X --build
 ```
 
 ### View logs
@@ -448,7 +462,6 @@ cp config/skills/code_review/v1.yaml config/skills/code_review/v2.yaml
 
 ```bash
 ./deploy.sh shell
-# Now inside the container:
 python -c "from agent.loader import list_models; print([m.name for m in list_models()])"
 ```
 
@@ -456,7 +469,7 @@ python -c "from agent.loader import list_models; print([m.name for m in list_mod
 
 ## Auth and API
 
-Windmill provides all auth and API functionality. There is no custom auth layer.
+Windmill provides all auth and API. There is no custom auth layer.
 
 ### How auth works
 
@@ -493,9 +506,18 @@ Windmill workspaces map to projects. Each workspace has its own users, roles, an
 
 ### Models
 
-Model configs in `config/models/<name>.yaml`. Provider-agnostic via litellm.
+Model configs in `config/models/<name>.yaml`. Two backends:
+- `provider: claude-code` — uses Claude Code CLI (subscription, no API key)
+- Any other provider — uses litellm (API key required)
 
 ```yaml
+# config/models/claude-code.yaml (subscription)
+name: claude-code
+provider: claude-code
+model_id: claude-code
+max_tokens: 4096
+
+# config/models/claude-sonnet.yaml (API key)
 name: claude-sonnet
 provider: anthropic
 model_id: claude-sonnet-4-6
@@ -503,7 +525,7 @@ max_tokens: 4096
 temperature: 0.7
 ```
 
-Available models: `claude-opus`, `claude-sonnet`, `gpt-4o`, `ollama-llama3`.
+Available models: `claude-code`, `claude-opus`, `claude-sonnet`, `gpt-4o`, `ollama-llama3`.
 
 ### Skills
 
@@ -540,7 +562,7 @@ Built-in: `read_file`, `list_directory`, `grep_search`, `web_search`, `web_fetch
 
 ### Audit Trail
 
-Every agent run produces an `audit_log` in its output — a list of every tool call with status (executed/denied). The audit logger also writes structured JSON to the Windmill job logs.
+Every agent run produces an `audit_log` in its output — a list of every tool call with status (executed/denied). Structured JSON is also written to Windmill job logs.
 
 ---
 
@@ -559,7 +581,7 @@ Then rebuild:
 ./deploy.sh local --build -d   # or prod --domain X --build
 ```
 
-Windmill auto-runs its own DB migrations on startup.
+Windmill auto-runs DB migrations on startup.
 
 ### Upgrade a skill
 
@@ -586,34 +608,34 @@ mv config/skills/code_review/v2.yaml config/skills/code_review/v2.yaml.disabled
 ### Services won't start
 
 ```bash
-./deploy.sh logs         # check for errors
-docker compose ls        # check if another project is using the same ports
+./deploy.sh logs
+docker compose ls
 ```
 
 ### Windmill UI shows "connection refused"
 
-Wait 30 seconds after starting — Windmill needs time to run migrations on first boot.
+Wait 30 seconds after starting — Windmill runs migrations on first boot.
 
-### Agent task fails with "Model not found"
+### "Model not found"
 
-Check that the model name in your request matches a file in `config/models/`. The name must match exactly.
+Check that the model name matches a file in `config/models/` exactly.
 
-### "User config not found" error
+### "User config not found"
 
-The Windmill username (email prefix) must match a file in `config/users/`. If alice logs in as `alice@example.com`, there must be a `config/users/alice.yaml`.
+The Windmill username (email prefix) must match a file in `config/users/`. `alice@example.com` needs `config/users/alice.yaml`.
 
 ### Git push denied
 
-Check the user's git permissions in their YAML config. Common causes:
-- Branch not in `allowed_branches` patterns
-- Branch is in `protected_branches` list
+Check user's git permissions in their YAML config:
+- Branch not in `allowed_branches`
+- Branch in `protected_branches`
 - `allow_push: false` for that repo
 
 ### Config changes not taking effect
 
-The `config/` directory is mounted read-only into the worker. Changes to YAML files take effect on the next job run — no restart needed.
+YAML config changes take effect on next job run — no restart needed.
 
-If you changed Python code in `agent/`, you need to rebuild:
+Python code changes in `agent/` require a rebuild:
 ```bash
 ./deploy.sh stop && ./deploy.sh local --build -d
 ```
@@ -627,8 +649,9 @@ If you changed Python code in `agent/`, you need to rebuild:
 | `POSTGRES_USER` | Yes | Postgres username |
 | `POSTGRES_PASSWORD` | Yes | Postgres password |
 | `DATABASE_URL` | Yes | Full Postgres connection string |
-| `ANTHROPIC_API_KEY` | If using Anthropic | Anthropic API key |
-| `OPENAI_API_KEY` | If using OpenAI | OpenAI API key |
+| `CLAUDE_CONFIG_DIR` | If using claude-code | Path to `.claude` dir (default: `/home/deploy/.claude`) |
+| `ANTHROPIC_API_KEY` | If using Anthropic API | Anthropic API key |
+| `OPENAI_API_KEY` | If using OpenAI API | OpenAI API key |
 | `OLLAMA_BASE_URL` | If using Ollama | Ollama server URL |
 | `ALICE_GIT_TOKEN` | Local dev only | Alice's git PAT (use Windmill secrets in prod) |
 | `BOB_GIT_TOKEN` | Local dev only | Bob's git PAT (use Windmill secrets in prod) |

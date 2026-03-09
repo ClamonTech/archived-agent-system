@@ -1,10 +1,10 @@
 FROM ghcr.io/windmill-labs/windmill:main
 
-# Install agent dependencies into the Windmill worker image
-# so Windmill scripts can import agent.core, agent.loader, etc.
+# Install Python deps for agent code
 COPY agent/requirements.txt /tmp/requirements.txt
-RUN apt-get update -qq && apt-get install -y -qq python3-pip && \
+RUN apt-get update -qq && apt-get install -y -qq python3-pip nodejs npm && \
     pip install --no-cache-dir --break-system-packages -r /tmp/requirements.txt && \
+    npm install -g @anthropic-ai/claude-code && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Copy agent code and config into the image
