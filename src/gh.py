@@ -5,22 +5,42 @@ Uses 'gh' CLI (must be authenticated via 'gh auth login').
 
 import json
 import subprocess
+import time
 from typing import Optional
+
+_TRANSIENT_ERRORS = ("rate limit", "timeout", "connection")
+
+
+def _is_transient(stderr: str) -> bool:
+    lower = stderr.lower()
+    return any(msg in lower for msg in _TRANSIENT_ERRORS)
 
 
 def gh(args: str, input_text: Optional[str] = None) -> str:
-    """Run a gh CLI command and return stdout."""
-    result = subprocess.run(
-        f"gh {args}",
-        shell=True,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"gh {args} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    """Run a gh CLI command and return stdout.
+
+    Retries up to 3 times with exponential backoff (1s, 2s, 4s) on transient
+    errors (rate limit, timeout, connection). Permanent failures raise immediately.
+    """
+    delays = [1, 2, 4]
+    for attempt, delay in enumerate(delays + [None]):
+        result = subprocess.run(
+            f"gh {args}",
+            shell=True,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+        stderr = result.stderr.strip()
+        if delay is not None and _is_transient(stderr):
+            time.sleep(delay)
+            continue
+        raise RuntimeError(f"gh {args} failed: {stderr}")
+    # unreachable, but satisfy type checker
+    raise RuntimeError(f"gh {args} failed after retries")
 
 
 def list_open_issues(repo: str, label: Optional[str] = None) -> list[dict]:
