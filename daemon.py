@@ -52,7 +52,19 @@ def main():
 
     while True:
         now = datetime.now().strftime("%H:%M:%S")
-        print(f"\n[{now}] Starting run...")
+
+        # Pull latest code so agents' fixes to the system itself take effect
+        try:
+            result = subprocess.run(
+                ["git", "pull", "--rebase", "origin", "main"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if "Already up to date" not in result.stdout:
+                print(f"[{now}] 🔄 Updated agent-system code")
+        except Exception:
+            pass
+
+        print(f"[{now}] Starting run...")
         try:
             subprocess.run(cmd, timeout=timeout_s)
         except subprocess.TimeoutExpired:
