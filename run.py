@@ -219,6 +219,7 @@ def main():
     parser.add_argument("--no-auto-merge", action="store_true", help="Create PRs instead of merging")
     parser.add_argument("--dry-run", action="store_true", help="Preview without running agents")
     parser.add_argument("--webhook", action="store_true", help="Webhook-triggered run — skip backoff and state checks")
+    parser.add_argument("--force-plan", action="store_true", help="Force planning even if inputs are unchanged")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
@@ -282,6 +283,7 @@ def main():
             max_issues_created=repo_cfg.get("max_issues_created", 0),
             rules=repo_cfg.get("rules", ""),
             limits=repo_cfg.get("limits", {}),
+            force_plan=args.force_plan,
         )
 
         # Success — reset failure counter

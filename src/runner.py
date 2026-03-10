@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -930,6 +931,11 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
 # ── Planning phase ───────────────────────────────────────────────────────────
 
+def _planning_hash(issues: list[dict], file_tree: str, project_md: str) -> str:
+    content = json.dumps(sorted([i["number"] for i in issues])) + str(file_tree) + str(project_md)
+    return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
 def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
                             model: str = "sonnet", max_issues_created: int = 0,
                             open_prs: list[dict] | None = None,
@@ -1427,7 +1433,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False,
         max_issues_created: int = 0, rules: str = "",
-        limits: dict | None = None):
+        limits: dict | None = None, force_plan: bool = False):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -1589,12 +1595,42 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     # Plan next steps — capture which issues are new after planning
     try:
-        open_before_plan = {i["number"] for i in gh.list_open_issues(repo)}
+        issues_for_plan = gh.list_open_issues(repo)
+        open_before_plan = {i["number"] for i in issues_for_plan}
     except Exception:
+        issues_for_plan = []
         open_before_plan = set()
 
-    plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created,
-                           open_prs=open_prs, rules=rules)
+    # Hash-based planning skip: compute hash of planner inputs
+    try:
+        _file_tree_for_hash = _git("ls-tree -r --name-only HEAD", repo_dir)
+    except RuntimeError:
+        _file_tree_for_hash = ""
+    _project_md_for_hash = (repo_dir / "PROJECT.md").read_text()[:5000] if (repo_dir / "PROJECT.md").exists() else ""
+    current_planning_hash = _planning_hash(issues_for_plan, _file_tree_for_hash, _project_md_for_hash)
+
+    _run_state_for_plan = _load_run_state(repo)
+    last_planning_hash = _run_state_for_plan.get("last_planning_hash")
+    last_breaker_level = _run_state_for_plan.get("last_breaker_level", "ok")
+
+    any_outcomes = bool(run_outcomes)
+    breaker_changed = breaker_level != last_breaker_level
+
+    should_plan = (
+        force_plan
+        or any_outcomes
+        or breaker_changed
+        or current_planning_hash != last_planning_hash
+    )
+
+    if not should_plan:
+        logger.info("Planning skipped — no changes since last tick.")
+    else:
+        plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created,
+                               open_prs=open_prs, rules=rules)
+        _run_state_for_plan["last_planning_hash"] = current_planning_hash
+        _run_state_for_plan["last_breaker_level"] = breaker_level
+        _save_run_state(repo, _run_state_for_plan)
 
     try:
         open_after_plan = gh.list_open_issues(repo)

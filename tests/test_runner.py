@@ -20,6 +20,7 @@ from src.runner import (
     _build_issue_prompt,
     _detect_repo_context,
     plan_and_create_issues,
+    _planning_hash,
     DiffTooLarge,
     DiffSuspicious,
     _AGENT_ROOT,
@@ -1515,3 +1516,35 @@ def test_build_issue_prompt_includes_lessons(tmp_path):
 
     assert "Lessons learned" in prompt
     assert "shlex.quote" in prompt
+
+
+# ── _planning_hash ────────────────────────────────────────────────────────────
+
+def test_planning_hash_stable():
+    issues = [{"number": 3}, {"number": 1}, {"number": 2}]
+    h1 = _planning_hash(issues, "file_tree", "project_md")
+    h2 = _planning_hash(issues, "file_tree", "project_md")
+    assert h1 == h2
+    assert len(h1) == 16
+
+
+def test_planning_hash_order_independent():
+    issues_a = [{"number": 1}, {"number": 2}]
+    issues_b = [{"number": 2}, {"number": 1}]
+    assert _planning_hash(issues_a, "tree", "md") == _planning_hash(issues_b, "tree", "md")
+
+
+def test_planning_hash_changes_on_new_issue():
+    issues_a = [{"number": 1}]
+    issues_b = [{"number": 1}, {"number": 2}]
+    assert _planning_hash(issues_a, "tree", "md") != _planning_hash(issues_b, "tree", "md")
+
+
+def test_planning_hash_changes_on_file_tree():
+    issues = [{"number": 1}]
+    assert _planning_hash(issues, "tree_a", "md") != _planning_hash(issues, "tree_b", "md")
+
+
+def test_planning_hash_changes_on_project_md():
+    issues = [{"number": 1}]
+    assert _planning_hash(issues, "tree", "md_a") != _planning_hash(issues, "tree", "md_b")
