@@ -855,7 +855,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     elif isinstance(solved, str):
                         # "no-code", "abandoned", or "pr-created"
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
-                    # else None = failure already recorded inside process_issue
+                    elif solved is None:
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details"})
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
