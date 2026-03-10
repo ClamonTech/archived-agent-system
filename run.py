@@ -98,7 +98,8 @@ def main():
         max_open_issues=repo_cfg.get("max_open_issues", 10),
         model=repo_cfg.get("model", "sonnet"),
         agent_timeout=repo_cfg.get("agent_timeout", 600),
-        stale_timeout=repo_cfg.get("stale_timeout", 15),
+        stale_timeout=repo_cfg.get("stale_timeout", 900),
+        issues_per_tick=repo_cfg.get("issues_per_tick", 2),
         dry_run=args.dry_run,
     )
 

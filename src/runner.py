@@ -245,6 +245,22 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
     except RuntimeError:
         pass
 
+    # Include previous failure reasons so the agent tries a different approach
+    try:
+        full = gh.get_issue(repo, number)
+        failures = [
+            c["body"] for c in full.get("comments", [])
+            if "❌ Failed" in c.get("body", "")
+        ]
+        if failures:
+            last_failure = failures[-1][:500]
+            parts.append(
+                f"\n\n--- PREVIOUS ATTEMPT FAILED ---\n{last_failure}\n"
+                f"This is retry #{len(failures) + 1}. Try a DIFFERENT approach than before."
+            )
+    except RuntimeError:
+        pass
+
     return "\n".join(parts)
 
 
@@ -488,7 +504,8 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
 
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 10, model: str = "sonnet",
-        agent_timeout: int = 600, stale_timeout: int = 900, dry_run: bool = False):
+        agent_timeout: int = 600, stale_timeout: int = 900,
+        issues_per_tick: int = 2, dry_run: bool = False):
     start = time.time()
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
@@ -511,7 +528,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
-    to_solve = _sort_by_priority(to_solve)
+    to_solve = _sort_by_priority(to_solve)[:issues_per_tick]
 
     if dry_run:
         if to_solve:
