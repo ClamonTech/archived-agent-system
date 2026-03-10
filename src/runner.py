@@ -422,6 +422,37 @@ def _sort_by_priority(issues: list[dict]) -> list[dict]:
     return sorted(issues, key=key)
 
 
+STALE_MINUTES = 15  # issues in-progress longer than this are considered stuck
+
+
+def _unstick_stale_issues(repo: str):
+    """Reset issues stuck in 'in-progress' for too long (agent crashed/timed out)."""
+    all_issues = gh.list_open_issues(repo)
+    stale = [i for i in all_issues if LABEL_IN_PROGRESS in get_label_names(i)]
+
+    if not stale:
+        return
+
+    # Check updatedAt to see how long they've been in-progress
+    for issue in stale:
+        number = issue["number"]
+        try:
+            raw = gh.gh(f"issue view {number} --repo {repo} --json updatedAt")
+            updated = json.loads(raw).get("updatedAt", "")
+            if not updated:
+                continue
+            # Parse ISO timestamp
+            from datetime import datetime, timezone
+            updated_dt = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+            age_min = (datetime.now(timezone.utc) - updated_dt).total_seconds() / 60
+            if age_min > STALE_MINUTES:
+                logger.warning(f"  [unstick] #{number} stuck in-progress for {age_min:.0f}min, resetting")
+                gh.remove_label(repo, number, LABEL_IN_PROGRESS)
+                gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Issue was stuck in-progress for {age_min:.0f} minutes. Resetting for retry.")
+        except (RuntimeError, json.JSONDecodeError):
+            pass
+
+
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 10, model: str = "sonnet", dry_run: bool = False):
     start = time.time()
@@ -432,6 +463,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     repo_dir = ensure_repo_clone(repo)
 
     ensure_labels(repo)
+
+    # Unstick issues that got abandoned mid-work
+    _unstick_stale_issues(repo)
 
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
