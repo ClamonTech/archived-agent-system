@@ -6,6 +6,7 @@ Uses 'gh' CLI (must be authenticated via 'gh auth login').
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from typing import Optional
@@ -29,6 +30,28 @@ _TRANSIENT_PATTERNS = (
 _PERMANENT_PATTERNS = (
     "no connection configured",
 )
+
+
+def check_dependencies() -> None:
+    """Check that required external CLI tools are installed and authenticated. Exits if any check fails."""
+    errors: list[str] = []
+
+    for tool in ("git", "gh", "claude"):
+        if shutil.which(tool) is None:
+            errors.append(f"  - '{tool}' not found in PATH")
+
+    if not errors:
+        auth = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True)
+        if auth.returncode != 0:
+            errors.append(f"  - 'gh' is not authenticated (run 'gh auth login'):\n    {auth.stderr.strip()}")
+
+        ver = subprocess.run(["claude", "--version"], capture_output=True, text=True)
+        if ver.returncode != 0:
+            errors.append(f"  - 'claude' CLI did not respond to --version:\n    {ver.stderr.strip()}")
+
+    if errors:
+        print("ERROR: Missing or misconfigured dependencies:\n" + "\n".join(errors), flush=True)
+        raise SystemExit(1)
 
 
 def check_gh_auth() -> None:
