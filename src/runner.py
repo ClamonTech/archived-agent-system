@@ -378,17 +378,16 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
 # ── Planning phase ───────────────────────────────────────────────────────────
 
-def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
+def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
                             model: str = "sonnet"):
-    """Read PROJECT.md + actual code tree, create follow-up issues."""
+    """Always run the planner to reprioritize. Only create new issues if under cap."""
     all_issues = gh.list_open_issues(repo)
     open_count = len(all_issues)
+    at_capacity = open_count >= max_open_issues
+    slots = max(0, max_open_issues - open_count)
 
-    if open_count >= max_open_issues:
-        logger.info(f"Planning: {open_count} open issues (cap: {max_open_issues}), skipping.")
-        return
-
-    slots = max_open_issues - open_count
+    if at_capacity:
+        logger.info(f"Planning: {open_count} open issues (cap: {max_open_issues}), will analyze but skip creation.")
 
     # Read PROJECT.md from the local clone (more reliable than API)
     project_md = repo_dir / "PROJECT.md"
@@ -418,13 +417,23 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
     )
 
     skill_text = load_skill("plan-next")
+
+    if at_capacity:
+        create_instruction = (
+            f"There are already {open_count} open issues (cap: {max_open_issues}). "
+            f"Do NOT create new issues. Instead, output [] and focus your analysis on "
+            f"whether existing open issues are well-prioritized and cover the right work."
+        )
+    else:
+        create_instruction = f"Create at most {slots} new issues. Order by dependency (foundational first)."
+
     context = (
         f"{skill_text}\n\n---\n\n"
         f"## Project Goal (PROJECT.md)\n{project_goal}\n\n"
         f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
         f"## Open Issues\n{open_issues}\n\n"
         f"## Recently Completed\n{closed_summary}\n\n"
-        f"Create at most {slots} new issues. Order by dependency (foundational first)."
+        f"{create_instruction}"
     )
 
     try:
@@ -439,10 +448,15 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
         return
 
     if not new_issues:
-        logger.info("Planning: no new issues needed.")
+        logger.info("Planning: no new issues to create.")
+        return
+
+    if at_capacity:
+        logger.info(f"Planning: planner suggested {len(new_issues)} issues but at capacity ({open_count}/{max_open_issues}), skipping creation.")
         return
 
     created = 0
+    skipped = 0
     for issue_data in new_issues[:slots]:
         title = issue_data.get("title", "")
         body = issue_data.get("body", "")
@@ -454,9 +468,13 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
             logger.info(f"  [planned] #{num}: {title}")
             created += 1
         except RuntimeError as e:
-            logger.error(f"  [plan error] {e}")
+            skipped += 1
+            logger.warning(f"  [plan skip] could not create '{title}': {e}")
 
-    logger.info(f"Planning: created {created} follow-up issues")
+    if skipped:
+        logger.info(f"Planning: created {created}, failed to create {skipped} issues")
+    else:
+        logger.info(f"Planning: created {created} follow-up issues")
 
 
 # ── Run summary ──────────────────────────────────────────────────────────────
@@ -564,7 +582,7 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
 
 
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
-        max_open_issues: int = 10, model: str = "sonnet",
+        max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False):
     start = time.time()

@@ -3,10 +3,10 @@
 repos:
   # Example: auto-merge mode (fully autonomous)
   # - repo: ClamonTech/my-app
-  #   cron: "*/2 * * * *"        # every 2 minutes
+  #   cron: "*/15 * * * *"       # every 15 minutes
   #   auto_merge: true            # merge PRs automatically
   #   max_parallel: 3             # max concurrent agents
-  #   max_open_issues: 10         # cap on agent-created issues
+  #   max_open_issues: 30         # cap on agent-created issues
   #   model: sonnet               # model for coding agents
   #   agent_timeout: 600          # seconds before agent process is killed
   #   stale_timeout: 900          # seconds before stuck in-progress issues are reset
@@ -20,10 +20,10 @@ repos:
   #   max_open_issues: 5
 
   - repo: ClamonTech/agent-system
-    cron: "*/2 * * * *"
+    cron: "*/15 * * * *"
     auto_merge: true
     max_parallel: 3
-    max_open_issues: 10
+    max_open_issues: 30
     agent_timeout: 600
     stale_timeout: 900
     issues_per_tick: 2

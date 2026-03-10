@@ -11,21 +11,64 @@ Usage:
 Safe to run overlapping — each issue is locked by its "in-progress" label.
 """
 
+from __future__ import annotations
+
 import argparse
+import json
+import logging
 import os
 import subprocess
 import sys
+import traceback
+from datetime import datetime
 
 import yaml
 
 from src.runner import run
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
+STATE_DIR = os.path.join(os.path.dirname(__file__), "logs")
+logger = logging.getLogger(__name__)
 
 
 def load_config(path: str = CONFIG_PATH) -> dict:
     with open(path) as f:
         return yaml.safe_load(f)
+
+
+def _state_file(repo: str) -> str:
+    """Per-repo state file tracking consecutive failures."""
+    safe_name = repo.replace("/", "_")
+    return os.path.join(STATE_DIR, f".state_{safe_name}.json")
+
+
+def _load_state(repo: str) -> dict:
+    path = _state_file(repo)
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {"consecutive_failures": 0, "last_error": "", "last_success": "", "total_runs": 0, "total_failures": 0}
+
+
+def _save_state(repo: str, state: dict):
+    path = _state_file(repo)
+    with open(path, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+def _should_skip(state: dict) -> str | None:
+    """Back off on consecutive failures. Returns skip reason or None."""
+    fails = state.get("consecutive_failures", 0)
+    if fails >= 10:
+        # 10+ consecutive failures — skip 3 out of 4 ticks
+        if state.get("total_runs", 0) % 4 != 0:
+            return f"backing off after {fails} consecutive failures (running 1 in 4 ticks)"
+    elif fails >= 5:
+        # 5-9 consecutive failures — skip every other tick
+        if state.get("total_runs", 0) % 2 != 0:
+            return f"backing off after {fails} consecutive failures (running 1 in 2 ticks)"
+    return None
 
 
 def setup_cron(config_path: str = CONFIG_PATH):
@@ -46,8 +89,8 @@ def setup_cron(config_path: str = CONFIG_PATH):
     # Add new entries
     for repo_cfg in config.get("repos", []):
         repo = repo_cfg["repo"]
-        cron = repo_cfg.get("cron", "*/2 * * * *")
-        cmd = f"{cron} cd {script_dir} && /usr/bin/python3 run.py --config {os.path.abspath(config_path)} --repo {repo} >> logs/cron.log 2>&1 # agent-system"
+        cron = repo_cfg.get("cron", "*/15 * * * *")
+        cmd = f"{cron} cd {script_dir} && /usr/bin/python3 run.py {repo} --config {os.path.abspath(config_path)} >> logs/cron.log 2>&1 # agent-system"
         lines.append(cmd)
 
     os.makedirs(os.path.join(script_dir, "logs"), exist_ok=True)
@@ -57,7 +100,7 @@ def setup_cron(config_path: str = CONFIG_PATH):
 
     print(f"Installed {len(config.get('repos', []))} cron jobs:")
     for repo_cfg in config.get("repos", []):
-        print(f"  {repo_cfg.get('cron', '*/2 * * * *')} → {repo_cfg['repo']}")
+        print(f"  {repo_cfg.get('cron', '*/15 * * * *')} → {repo_cfg['repo']}")
 
 
 def main():
@@ -91,17 +134,55 @@ def main():
     except (FileNotFoundError, yaml.YAMLError):
         pass
 
-    run(
-        repo=args.repo,
-        max_parallel=args.max_parallel or repo_cfg.get("max_parallel", 3),
-        auto_merge=not args.no_auto_merge and repo_cfg.get("auto_merge", True),
-        max_open_issues=repo_cfg.get("max_open_issues", 10),
-        model=repo_cfg.get("model", "sonnet"),
-        agent_timeout=repo_cfg.get("agent_timeout", 600),
-        stale_timeout=repo_cfg.get("stale_timeout", 900),
-        issues_per_tick=repo_cfg.get("issues_per_tick", 2),
-        dry_run=args.dry_run,
-    )
+    # Load state and check backoff
+    state = _load_state(args.repo)
+    state["total_runs"] = state.get("total_runs", 0) + 1
+
+    skip_reason = _should_skip(state)
+    if skip_reason:
+        logger.warning(f"⏸️  Skipping tick: {skip_reason}")
+        logger.warning(f"   Last error: {state.get('last_error', 'unknown')}")
+        _save_state(args.repo, state)
+        return
+
+    # Run with top-level error handling
+    now = datetime.now().isoformat(timespec="seconds")
+    try:
+        run(
+            repo=args.repo,
+            max_parallel=args.max_parallel or repo_cfg.get("max_parallel", 3),
+            auto_merge=not args.no_auto_merge and repo_cfg.get("auto_merge", True),
+            max_open_issues=repo_cfg.get("max_open_issues", 30),
+            model=repo_cfg.get("model", "sonnet"),
+            agent_timeout=repo_cfg.get("agent_timeout", 600),
+            stale_timeout=repo_cfg.get("stale_timeout", 900),
+            issues_per_tick=repo_cfg.get("issues_per_tick", 2),
+            dry_run=args.dry_run,
+        )
+
+        # Success — reset failure counter
+        state["consecutive_failures"] = 0
+        state["last_success"] = now
+        state["total_failures"] = state.get("total_failures", 0)
+        _save_state(args.repo, state)
+
+    except Exception as e:
+        state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
+        state["total_failures"] = state.get("total_failures", 0) + 1
+        state["last_error"] = f"{now}: {type(e).__name__}: {str(e)[:200]}"
+        _save_state(args.repo, state)
+
+        fails = state["consecutive_failures"]
+        logger.error(f"💥 Run failed ({fails} consecutive): {e}")
+        logger.error(traceback.format_exc())
+
+        if fails == 5:
+            logger.error("⚠️  SYSTEM UNHEALTHY — 5 consecutive failures, will back off to every other tick")
+        elif fails == 10:
+            logger.error("🚨 SYSTEM CRITICAL — 10 consecutive failures, will run only 1 in 4 ticks")
+
+        # Exit non-zero so cron logs show failure
+        sys.exit(1)
 
 
 if __name__ == "__main__":
