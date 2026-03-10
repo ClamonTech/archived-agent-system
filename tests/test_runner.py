@@ -30,6 +30,9 @@ from src.runner import (
     _append_lesson,
     _read_lessons,
     _LESSONS_MAX_CHARS,
+    _classify_failure,
+    _post_run_analysis,
+    _read_recent_events,
 )
 
 
@@ -1548,3 +1551,117 @@ def test_planning_hash_changes_on_file_tree():
 def test_planning_hash_changes_on_project_md():
     issues = [{"number": 1}]
     assert _planning_hash(issues, "tree", "md_a") != _planning_hash(issues, "tree", "md_b")
+
+
+# ── _classify_failure ────────────────────────────────────────────────────────
+
+def test_classify_failure_timeout():
+    assert _classify_failure({"reason": "Claude agent timed out after 600s."}) == "timeout"
+
+
+def test_classify_failure_quota():
+    assert _classify_failure({"reason": "rate limit exceeded"}) == "quota"
+
+
+def test_classify_failure_merge_conflict():
+    assert _classify_failure({"reason": "Merge conflict on issue-42/fix"}) == "merge_conflict"
+
+
+def test_classify_failure_security_reject():
+    assert _classify_failure({"reason": "Hard reject (real secret detected): AWS access key"}) == "security_reject"
+
+
+def test_classify_failure_test_failure():
+    assert _classify_failure({"reason": "Smoke tests failed after merging — reverted"}) == "test_failure"
+
+
+def test_classify_failure_stuck():
+    assert _classify_failure({"reason": "agent stuck in loop"}) == "stuck_loop"
+
+
+def test_classify_failure_unknown():
+    assert _classify_failure({"reason": "something unexpected"}) == "unknown"
+
+
+def test_classify_failure_no_reason():
+    assert _classify_failure({}) == "unknown"
+
+
+# ── _post_run_analysis ───────────────────────────────────────────────────────
+
+def test_post_run_analysis_no_failures_returns_empty():
+    outcomes = [{"number": 1, "title": "T", "outcome": "solved"}]
+    assert _post_run_analysis("org/repo", outcomes) == set()
+
+
+def test_post_run_analysis_all_same_type_skips_autofix():
+    outcomes = [
+        {"number": 1, "title": "T1", "outcome": "failed", "reason": "timed out after 600s"},
+        {"number": 2, "title": "T2", "outcome": "failed", "reason": "timed out after 600s"},
+    ]
+    with patch("src.runner._handle_repeated_timeout"), \
+         patch("src.runner._read_recent_events", return_value=[]):
+        handled = _post_run_analysis("org/repo", outcomes)
+    assert 1 in handled
+    assert 2 in handled
+
+
+def test_post_run_analysis_unknown_triggers_analysis():
+    outcomes = [
+        {"number": i, "title": f"T{i}", "outcome": "failed", "reason": "weird error"}
+        for i in range(3)
+    ]
+    with patch("src.runner._analyze_novel_failures") as mock_analyze:
+        _post_run_analysis("org/repo", outcomes)
+    mock_analyze.assert_called_once()
+
+
+def test_post_run_analysis_fewer_than_3_unknowns_no_analysis():
+    outcomes = [
+        {"number": 1, "title": "T1", "outcome": "failed", "reason": "weird error"},
+        {"number": 2, "title": "T2", "outcome": "failed", "reason": "weird error"},
+    ]
+    with patch("src.runner._analyze_novel_failures") as mock_analyze:
+        _post_run_analysis("org/repo", outcomes)
+    mock_analyze.assert_not_called()
+
+
+# ── _read_recent_events ──────────────────────────────────────────────────────
+
+def test_read_recent_events_filters_by_number(tmp_path, monkeypatch):
+    import src.runner as runner_mod
+    monkeypatch.setattr(runner_mod, "_AGENT_ROOT", tmp_path)
+    log_dir = tmp_path / "logs" / "org_repo"
+    log_dir.mkdir(parents=True)
+    events_file = log_dir / "events.jsonl"
+    import json as _json
+    lines = [
+        _json.dumps({"event": "issue_failed", "number": 1, "reason": "timed out"}),
+        _json.dumps({"event": "issue_failed", "number": 2, "reason": "conflict"}),
+        _json.dumps({"event": "issue_failed", "number": 1, "reason": "timed out again"}),
+    ]
+    events_file.write_text("\n".join(lines))
+
+    result = _read_recent_events("org/repo", 1)
+    assert len(result) == 2
+    assert all(e["number"] == 1 for e in result)
+
+
+def test_read_recent_events_missing_file():
+    assert _read_recent_events("nonexistent/repo", 1) == []
+
+
+# ── _check_health respects handled_issues ────────────────────────────────────
+
+def test_check_health_skips_handled_issues():
+    outcomes = [
+        {"number": 1, "title": "T1", "outcome": "failed", "reason": "timed out", "labels": []},
+        {"number": 2, "title": "T2", "outcome": "failed", "reason": "unknown", "labels": []},
+    ]
+    with patch("src.runner.gh") as mock_gh:
+        mock_gh.gh.return_value = "[]"
+        _check_health("org/repo", outcomes, handled_issues={1})
+    if mock_gh.create_issue.called:
+        title = mock_gh.create_issue.call_args[0][1]
+        assert "#2" in title
+        assert "#1" not in title

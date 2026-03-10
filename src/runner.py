@@ -1385,9 +1385,107 @@ def _sweep_pr_status(repo: str):
             gh.remove_label(repo, number, LABEL_REVIEW)
 
 
-def _check_health(repo: str, run_outcomes: list[dict]):
+def _classify_failure(outcome: dict) -> str:
+    reason = (outcome.get("reason") or "").lower()
+    if "timed out" in reason:
+        return "timeout"
+    if "quota" in reason or "rate limit" in reason:
+        return "quota"
+    if "merge conflict" in reason or "conflict" in reason:
+        return "merge_conflict"
+    if "suspicious" in reason or "hard reject" in reason:
+        return "security_reject"
+    if "smoke test" in reason or "reverted" in reason:
+        return "test_failure"
+    if "stuck" in reason:
+        return "stuck_loop"
+    return "unknown"
+
+
+def _read_recent_events(repo: str, number: int, event_type: str | None = None, limit: int = 20) -> list[dict]:
+    events_path = _AGENT_ROOT / "logs" / repo.replace("/", "_") / "events.jsonl"
+    if not events_path.exists():
+        return []
+    events = []
+    try:
+        for line in events_path.read_text().splitlines()[-500:]:
+            try:
+                e = json.loads(line)
+                if e.get("number") == number:
+                    if event_type is None or e.get("event") == event_type:
+                        events.append(e)
+            except json.JSONDecodeError:
+                continue
+    except Exception:
+        return []
+    return events[-limit:]
+
+
+def _handle_repeated_timeout(repo: str, outcome: dict):
+    number = outcome["number"]
+    events = _read_recent_events(repo, number, event_type="issue_failed")
+    timeout_count = sum(1 for e in events if "timed out" in e.get("reason", "").lower())
+    if timeout_count >= 2:
+        try:
+            gh.comment(repo, number,
+                "## 🤖 System\n\n⏱️ This issue has timed out multiple times. "
+                "It may be too large for a single agent session. "
+                "Consider breaking it into smaller, focused steps.")
+            gh.add_label(repo, number, LABEL_ABANDONED)
+        except Exception:
+            pass
+        logger.warning(f"  [analysis] #{number} abandoned after {timeout_count} timeouts")
+
+
+def _analyze_novel_failures(repo: str, unknowns: list[dict]):
+    summary = "\n".join(f"#{o['number']}: {o.get('reason', 'unknown')[:200]}" for o in unknowns)
+    try:
+        analysis = ask(
+            f"These agent failures have an unknown pattern:\n{summary}\n\n"
+            "In 2-3 sentences: what's the likely root cause and one corrective action?",
+            timeout=60, model="sonnet"
+        )
+        logger.info(f"  [analysis] Novel failure pattern: {analysis}")
+        _log_event(repo, "novel_failure_analysis",
+                   {"analysis": analysis, "issues": [o["number"] for o in unknowns]})
+    except Exception:
+        pass
+
+
+def _post_run_analysis(repo: str, run_outcomes: list[dict]) -> set[int]:
+    """Analyze failures, take corrective action. Returns set of handled issue numbers."""
+    failed = [o for o in run_outcomes if o.get("outcome") == "failed"]
+    if not failed:
+        return set()
+
+    handled: set[int] = set()
+
+    for o in failed:
+        o["failure_type"] = _classify_failure(o)
+
+    for o in failed:
+        if o["failure_type"] == "timeout":
+            _handle_repeated_timeout(repo, o)
+            handled.add(o["number"])
+
+    types = {o["failure_type"] for o in failed}
+    if len(types) == 1 and types != {"unknown"} and len(failed) >= 2:
+        ftype = types.pop()
+        logger.warning(f"  [analysis] All {len(failed)} failures are '{ftype}' — likely infrastructure, skipping autofix")
+        handled.update(o["number"] for o in failed)
+        return handled
+
+    unknowns = [o for o in failed if o["failure_type"] == "unknown"]
+    if len(unknowns) >= 3:
+        _analyze_novel_failures(repo, unknowns)
+
+    return handled
+
+
+def _check_health(repo: str, run_outcomes: list[dict], handled_issues: set[int] | None = None):
     """Create actionable fix issues for failures so agents can self-heal."""
-    failed = [o for o in run_outcomes if o["outcome"] == "failed"]
+    handled = handled_issues or set()
+    failed = [o for o in run_outcomes if o["outcome"] == "failed" and o["number"] not in handled]
     if not failed:
         return
 
@@ -1646,8 +1744,10 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if not dry_run:
         _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues)
 
+    handled_issues: set[int] = set()
     if not dry_run:
-        _check_health(repo, run_outcomes)
+        handled_issues = _post_run_analysis(repo, run_outcomes)
+        _check_health(repo, run_outcomes, handled_issues=handled_issues)
 
     solved_count = len([o for o in run_outcomes if o["outcome"] == "solved"])
     failed_count = len([o for o in run_outcomes if o["outcome"] == "failed"])
