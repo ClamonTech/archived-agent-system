@@ -18,6 +18,8 @@ import threading
 import time
 from datetime import datetime
 
+from src.gh import check_gh_auth
+
 _stop_event = threading.Event()
 _current_proc: subprocess.Popen | None = None
 
@@ -66,6 +68,8 @@ def main():
     cmd += ["--stale-timeout", str(stale_s)]
     if args.dry_run:
         cmd += ["--dry-run"]
+
+    check_gh_auth()
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)

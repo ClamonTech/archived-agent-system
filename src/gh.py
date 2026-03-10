@@ -31,6 +31,18 @@ _PERMANENT_PATTERNS = (
 )
 
 
+def check_gh_auth() -> None:
+    """Verify gh is authenticated. Exits with non-zero status if not."""
+    result = subprocess.run(
+        ["gh", "auth", "status"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(f"ERROR: gh auth check failed — GitHub auth is invalid or expired.\n{result.stderr.strip()}", flush=True)
+        raise SystemExit(1)
+
+
 def _is_transient(stderr: str, returncode: int = 0) -> bool:
     lower = stderr.lower()
     if any(p in lower for p in _PERMANENT_PATTERNS):

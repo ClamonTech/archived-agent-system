@@ -4,7 +4,23 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.gh import _is_transient, gh, list_open_issues, create_issue
+from src.gh import _is_transient, gh, list_open_issues, create_issue, check_gh_auth
+
+
+# ── check_gh_auth ─────────────────────────────────────────────────────────────
+
+def test_check_gh_auth_success():
+    mock_result = MagicMock(returncode=0)
+    with patch("src.gh.subprocess.run", return_value=mock_result):
+        check_gh_auth()  # should not raise
+
+
+def test_check_gh_auth_failure_exits():
+    mock_result = MagicMock(returncode=1, stderr="not logged in")
+    with patch("src.gh.subprocess.run", return_value=mock_result):
+        with pytest.raises(SystemExit) as exc_info:
+            check_gh_auth()
+    assert exc_info.value.code == 1
 
 
 # ── _is_transient ─────────────────────────────────────────────────────────────
