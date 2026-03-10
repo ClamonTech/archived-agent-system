@@ -974,3 +974,29 @@ def test_sweep_pr_status_no_issues_skips_pr_fetch():
         _sweep_pr_status("org/repo")
 
     mock_gh.assert_not_called()
+
+
+def test_sweep_pr_status_no_pr_found_resets_to_todo():
+    """A needs-review issue with no matching PR and no remote branch is reset for retry."""
+    issue = _needs_review_issue(45)
+    prs_json = _json_mod.dumps([])
+    refs_json = _json_mod.dumps([])
+
+    remove_calls = []
+
+    def gh_side_effect(args, **kwargs):
+        if "matching-refs" in args:
+            return refs_json
+        return prs_json
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", side_effect=gh_side_effect),
+        patch("src.runner.gh.remove_label", side_effect=lambda repo, num, label: remove_calls.append(label)),
+        patch("src.runner.gh.add_label") as mock_add,
+        patch("src.runner.gh.comment"),
+    ):
+        _sweep_pr_status("org/repo")
+
+    assert LABEL_REVIEW in remove_calls
+    mock_add.assert_not_called()
