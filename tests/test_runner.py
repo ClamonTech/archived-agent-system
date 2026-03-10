@@ -9,8 +9,9 @@ from src.runner import (
     _extract_branch,
     _sort_by_priority,
     _check_diff_size,
-    _next_version,
     _run_smoke_tests,
+    _check_health,
+    _unstick_stale_issues,
     plan_and_create_issues,
     DiffTooLarge,
 )
@@ -110,43 +111,6 @@ def test_sort_unlabeled_last():
 
 def test_sort_empty():
     assert _sort_by_priority([]) == []
-
-
-# ── _next_version ─────────────────────────────────────────────────────────────
-
-def _mock_git(tags_output):
-    """Return a patch target that makes _git("tag -l v*", ...) return tags_output."""
-    return patch("src.runner._git", return_value=tags_output)
-
-
-def test_next_version_no_tags():
-    with _mock_git(""):
-        from pathlib import Path
-        assert _next_version(Path("/fake")) == "v1"
-
-
-def test_next_version_single_tag():
-    with _mock_git("v3"):
-        from pathlib import Path
-        assert _next_version(Path("/fake")) == "v4"
-
-
-def test_next_version_multiple_tags():
-    with _mock_git("v1\nv5\nv3"):
-        from pathlib import Path
-        assert _next_version(Path("/fake")) == "v6"
-
-
-def test_next_version_ignores_non_numeric():
-    with _mock_git("v1\nvbeta\nv2"):
-        from pathlib import Path
-        assert _next_version(Path("/fake")) == "v3"
-
-
-def test_next_version_git_error_returns_v1():
-    with patch("src.runner._git", side_effect=RuntimeError("git failed")):
-        from pathlib import Path
-        assert _next_version(Path("/fake")) == "v1"
 
 
 # ── _check_diff_size ──────────────────────────────────────────────────────────
@@ -277,3 +241,63 @@ def test_plan_mixed_dedup_and_new():
     ]
     created = _run_plan(open_issues, proposed)
     assert created == ["Implement health checks"]
+
+
+# ── _check_health ─────────────────────────────────────────────────────────────
+
+def test_check_health_creates_autofix_for_failed_outcome():
+    outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.create_issue", return_value=99) as mock_create,
+    ):
+        _check_health("org/repo", outcomes)
+    mock_create.assert_called_once()
+    title_arg = mock_create.call_args[0][1]
+    assert "Fix: #10 failed" in title_arg
+    assert "Add feature X" in title_arg
+
+
+def test_check_health_skips_when_autofix_already_exists():
+    outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
+    existing_title = "Fix: #10 failed — Add feature X"
+    with (
+        patch("src.runner.gh.gh", return_value=f'[{{"title": "{existing_title}", "number": 99}}]'),
+        patch("src.runner.gh.create_issue") as mock_create,
+    ):
+        _check_health("org/repo", outcomes)
+    mock_create.assert_not_called()
+
+
+# ── _unstick_stale_issues ─────────────────────────────────────────────────────
+
+def test_unstick_stale_issues_resets_old_in_progress():
+    from datetime import datetime, timezone, timedelta
+    old_time = (datetime.now(timezone.utc) - timedelta(seconds=1800)).isoformat()
+    issue = {"number": 5, "title": "Old issue", "labels": [{"name": "status:in-progress"}]}
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", return_value=f'{{"updatedAt": "{old_time}"}}'),
+        patch("src.runner.gh.remove_label") as mock_remove,
+        patch("src.runner.gh.comment"),
+        patch("src.runner._active_issues", set()),
+    ):
+        _unstick_stale_issues("org/repo", stale_timeout=900)
+    mock_remove.assert_called_once_with("org/repo", 5, "status:in-progress")
+
+
+def test_unstick_stale_issues_skips_active_issues():
+    from datetime import datetime, timezone, timedelta
+    old_time = (datetime.now(timezone.utc) - timedelta(seconds=1800)).isoformat()
+    issue = {"number": 5, "title": "Active issue", "labels": [{"name": "status:in-progress"}]}
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", return_value=f'{{"updatedAt": "{old_time}"}}'),
+        patch("src.runner.gh.remove_label") as mock_remove,
+        patch("src.runner.gh.comment"),
+        patch("src.runner._active_issues", {5}),
+    ):
+        _unstick_stale_issues("org/repo", stale_timeout=900)
+    mock_remove.assert_not_called()
