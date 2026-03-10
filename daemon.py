@@ -37,8 +37,8 @@ def main():
         cmd += ["--max-parallel", str(args.agents)]
     if args.issues:
         cmd += ["--issues-per-tick", str(args.issues)]
-    if args.stale_timeout:
-        cmd += ["--stale-timeout", str(args.stale_timeout)]
+    stale_s = args.stale_timeout or int(timeout_s * 1.5)
+    cmd += ["--stale-timeout", str(stale_s)]
     if args.dry_run:
         cmd += ["--dry-run"]
 
