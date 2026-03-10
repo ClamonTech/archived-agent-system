@@ -160,6 +160,38 @@ def test_check_diff_size_empty_diff():
         _check_diff_size("issue-21/branch", Path("/fake"))
 
 
+def test_check_diff_size_os_environ_legit_no_false_positive():
+    """os.environ.get() with a non-secret key must not trigger DiffSuspicious."""
+    from pathlib import Path
+    files = "src/claude.py"
+    stat = "1 file changed, 1 insertion(+)"
+    diff = '+GIT_USER_NAME = os.environ.get("AGENT_GIT_NAME", "")\n'
+    with _patch_git_responses(files, stat, diff):
+        # Should not raise
+        _check_diff_size("issue-99/branch", Path("/fake"))
+
+
+def test_check_diff_size_os_environ_items_no_false_positive():
+    """os.environ.items() must not trigger DiffSuspicious."""
+    from pathlib import Path
+    files = "src/claude.py"
+    stat = "1 file changed, 1 insertion(+)"
+    diff = "+    k: v for k, v in os.environ.items()\n"
+    with _patch_git_responses(files, stat, diff):
+        _check_diff_size("issue-99/branch", Path("/fake"))
+
+
+def test_check_diff_size_os_environ_secret_key_flagged():
+    """os.environ access to a secret-looking key must raise DiffSuspicious."""
+    from pathlib import Path
+    files = "src/foo.py"
+    stat = "1 file changed, 1 insertion(+)"
+    diff = '+token = os.environ.get("GITHUB_TOKEN")\n'
+    with _patch_git_responses(files, stat, diff):
+        with pytest.raises(DiffSuspicious):
+            _check_diff_size("issue-99/branch", Path("/fake"))
+
+
 # ── plan_and_create_issues deduplication ──────────────────────────────────────
 
 def _open_issue(number, title):
