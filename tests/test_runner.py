@@ -12,6 +12,7 @@ from src.runner import (
     _run_smoke_tests,
     _check_health,
     _unstick_stale_issues,
+    _sweep_pr_status,
     _prune_logs,
     _prune_stale_remote_branches,
     _build_issue_prompt,
@@ -19,6 +20,8 @@ from src.runner import (
     DiffTooLarge,
     DiffSuspicious,
     _AGENT_ROOT,
+    LABEL_REVIEW,
+    LABEL_DONE,
 )
 
 
@@ -883,3 +886,82 @@ def test_write_run_summary_pr_created_shown_in_awaiting_review():
         assert "## ✅ Solved" not in content
     finally:
         result.unlink(missing_ok=True)
+
+
+# ── _sweep_pr_status ──────────────────────────────────────────────────────────
+
+import json as _json_mod
+
+
+def _needs_review_issue(number):
+    return {"number": number, "title": f"Issue {number}", "labels": [{"name": LABEL_REVIEW}]}
+
+
+def test_sweep_pr_status_closed_pr_resets_to_todo():
+    """A CLOSED (unmerged) PR removes needs-review so the issue is retried."""
+    issue = _needs_review_issue(42)
+    prs_json = _json_mod.dumps([{"number": 99, "state": "CLOSED", "headRefName": "issue-42/add-feature"}])
+
+    remove_calls = []
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", return_value=prs_json),
+        patch("src.runner.gh.remove_label", side_effect=lambda repo, num, label: remove_calls.append(label)),
+        patch("src.runner.gh.add_label") as mock_add,
+        patch("src.runner.gh.comment"),
+    ):
+        _sweep_pr_status("org/repo")
+
+    assert LABEL_REVIEW in remove_calls
+    mock_add.assert_not_called()
+
+
+def test_sweep_pr_status_merged_pr_adds_done():
+    """A MERGED PR removes needs-review and adds status:done."""
+    issue = _needs_review_issue(43)
+    prs_json = _json_mod.dumps([{"number": 100, "state": "MERGED", "headRefName": "issue-43/fix-thing"}])
+
+    remove_calls = []
+    add_calls = []
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", return_value=prs_json),
+        patch("src.runner.gh.remove_label", side_effect=lambda repo, num, label: remove_calls.append(label)),
+        patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_calls.append(label)),
+        patch("src.runner.gh.comment"),
+    ):
+        _sweep_pr_status("org/repo")
+
+    assert LABEL_REVIEW in remove_calls
+    assert LABEL_DONE in add_calls
+
+
+def test_sweep_pr_status_open_pr_ignored():
+    """An OPEN PR does not change the issue labels."""
+    issue = _needs_review_issue(44)
+    prs_json = _json_mod.dumps([{"number": 101, "state": "OPEN", "headRefName": "issue-44/wip"}])
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.gh", return_value=prs_json),
+        patch("src.runner.gh.remove_label") as mock_remove,
+        patch("src.runner.gh.add_label") as mock_add,
+        patch("src.runner.gh.comment"),
+    ):
+        _sweep_pr_status("org/repo")
+
+    mock_remove.assert_not_called()
+    mock_add.assert_not_called()
+
+
+def test_sweep_pr_status_no_issues_skips_pr_fetch():
+    """When no needs-review issues exist, the PR list is never fetched."""
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[]),
+        patch("src.runner.gh.gh") as mock_gh,
+    ):
+        _sweep_pr_status("org/repo")
+
+    mock_gh.assert_not_called()
