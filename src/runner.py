@@ -306,6 +306,50 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
+def _prune_stale_remote_branches(repo_dir: Path, default_branch: str = "main"):
+    """Delete remote issue-* branches that are fully merged into default_branch."""
+    import shlex
+
+    try:
+        refs = _git("ls-remote --heads origin 'issue-*'", repo_dir)
+    except RuntimeError:
+        return
+
+    if not refs:
+        return
+
+    remote_branches = []
+    for line in refs.splitlines():
+        if "refs/heads/" in line:
+            branch = line.split("refs/heads/", 1)[1].strip()
+            if re.match(r'^[a-zA-Z0-9._/\-]+$', branch):
+                remote_branches.append(branch)
+
+    if not remote_branches:
+        return
+
+    try:
+        merged_raw = _git(f"branch -r --merged origin/{shlex.quote(default_branch)}", repo_dir)
+    except RuntimeError:
+        return
+
+    merged = {line.strip().removeprefix("origin/") for line in merged_raw.splitlines() if line.strip()}
+    to_delete = [b for b in remote_branches if b in merged]
+
+    pruned = 0
+    for branch in to_delete:
+        try:
+            _git(f"push origin --delete {shlex.quote(branch)}", repo_dir)
+            pruned += 1
+        except RuntimeError:
+            pass
+
+    if pruned:
+        logger.info(f"  [prune] deleted {pruned} stale remote branch(es)")
+    else:
+        logger.info(f"  [prune] no stale remote branches to delete")
+
+
 def _find_branch(number: int, repo_dir: Path) -> str | None:
     try:
         refs = _git(f"ls-remote --heads origin 'issue-{number}/*'", repo_dir)
@@ -879,6 +923,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     cleanup_orphaned_worktrees(repo_dir)
     default_branch = get_default_branch(repo_dir)
     logger.info(f"Default branch: {default_branch}")
+
+    _prune_stale_remote_branches(repo_dir, default_branch)
 
     ensure_labels(repo)
 
