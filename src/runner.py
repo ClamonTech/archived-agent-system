@@ -36,8 +36,9 @@ LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
 LABEL_RETRY = "status:retry"
 LABEL_ABANDONED = "status:abandoned"
+LABEL_DIAGNOSTIC = "diagnostic"
 
-ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED}
+ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED, LABEL_DIAGNOSTIC}
 
 MAX_RETRIES = 3
 
@@ -58,6 +59,7 @@ def ensure_labels(repo: str):
         "priority:high": "b60205",
         "priority:medium": "fbca04",
         "priority:low": "0e8a16",
+        LABEL_DIAGNOSTIC: "d876e3",
     }.items():
         if name not in existing_names:
             try:
@@ -615,6 +617,72 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
             pass
 
 
+def _find_diagnostic_issue(repo: str) -> int | None:
+    """Find an open issue with the diagnostic label."""
+    try:
+        raw = gh.gh(f'issue list --repo {repo} --label {LABEL_DIAGNOSTIC} --state open --json number --limit 1')
+        issues = json.loads(raw) if raw else []
+        return issues[0]["number"] if issues else None
+    except (RuntimeError, json.JSONDecodeError):
+        return None
+
+
+def _check_health(repo: str, run_outcomes: list[dict]):
+    """If a run had failures, check for patterns and create/update a diagnostic issue."""
+    failed = [o for o in run_outcomes if o["outcome"] == "failed"]
+    if not failed:
+        # All good — close any open diagnostic issue
+        diag = _find_diagnostic_issue(repo)
+        if diag:
+            try:
+                gh.comment(repo, diag, "## 🤖 Agent\n\n✅ Last run had no failures. Closing.")
+                gh.close_issue(repo, diag)
+            except RuntimeError:
+                pass
+        return
+
+    # Check how many issues are abandoned (repeated failures)
+    try:
+        all_issues = gh.list_open_issues(repo)
+        abandoned = [i for i in all_issues if LABEL_ABANDONED in get_label_names(i)]
+    except RuntimeError:
+        abandoned = []
+
+    # Build diagnostic report
+    lines = [f"## Run diagnostic — {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"]
+    lines.append(f"\n**{len(failed)} issue(s) failed this run:**")
+    for o in failed:
+        reason = o.get("reason", "unknown")[:150]
+        lines.append(f"- #{o['number']}: {o['title']} — {reason}")
+
+    if abandoned:
+        lines.append(f"\n**{len(abandoned)} abandoned issue(s)** (failed {MAX_RETRIES}+ times):")
+        for i in abandoned:
+            lines.append(f"- #{i['number']}: {i['title']}")
+
+    report = "\n".join(lines)
+
+    # Update existing diagnostic issue or create new one
+    diag = _find_diagnostic_issue(repo)
+    if diag:
+        try:
+            gh.comment(repo, diag, f"## 🤖 Agent\n\n{report}")
+        except RuntimeError:
+            pass
+    else:
+        try:
+            gh.create_issue(
+                repo,
+                "🩺 Agent system diagnostic — recurring failures detected",
+                f"{report}\n\n---\nThis issue is auto-created when the agent system detects failures. "
+                f"It will be auto-closed when a run completes with no failures.",
+                labels=[LABEL_DIAGNOSTIC, "priority:high"],
+            )
+            logger.info("  [diagnostic] created health issue")
+        except RuntimeError as e:
+            logger.warning(f"  [diagnostic] could not create issue: {e}")
+
+
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
@@ -729,5 +797,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     duration_s = time.time() - start
     if not dry_run and run_outcomes:
         _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues)
+
+    if not dry_run:
+        _check_health(repo, run_outcomes)
 
     logger.info(f"=== Run complete in {duration_s:.1f}s ===")
