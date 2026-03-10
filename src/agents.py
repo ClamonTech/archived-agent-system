@@ -16,7 +16,7 @@ AGENT_TOOLS = [
 
 
 def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
-                model: str = "sonnet") -> str:
+                model: str = "sonnet", timeout: int = 600) -> str:
     """Single agent: implement, test, push branch in the TARGET repo."""
     if create_pr:
         issue_context += "\n\nCREATE_PR: Yes — create a pull request targeting main."
@@ -24,7 +24,7 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
         prompt=issue_context,
         skill="solve-issue",
         allowed_tools=AGENT_TOOLS,
-        timeout=600,
+        timeout=timeout,
         model=model,
         repo=repo,
     )

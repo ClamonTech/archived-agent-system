@@ -97,6 +97,8 @@ def main():
         auto_merge=not args.no_auto_merge and repo_cfg.get("auto_merge", True),
         max_open_issues=repo_cfg.get("max_open_issues", 10),
         model=repo_cfg.get("model", "sonnet"),
+        agent_timeout=repo_cfg.get("agent_timeout", 600),
+        stale_timeout=repo_cfg.get("stale_timeout", 15),
         dry_run=args.dry_run,
     )
 

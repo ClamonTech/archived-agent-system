@@ -240,7 +240,7 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
 
 
 def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
-                       model: str, _conflict_retries: int = 0):
+                       model: str, agent_timeout: int = 600, _conflict_retries: int = 0):
     """Solve an issue, then merge or create PR."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
@@ -249,7 +249,7 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     title = issue["title"]
 
     prompt = _build_issue_prompt(repo, issue, repo_dir)
-    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model)
+    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model, timeout=agent_timeout)
     result_upper = result.upper()
 
     if "NEEDS_INFO" in result_upper:
@@ -296,7 +296,7 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
             _git(f"push origin --delete {branch}", repo_dir)
         except RuntimeError:
             pass
-        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, _conflict_retries + 1)
+        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout, _conflict_retries + 1)
 
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
     gh.add_label(repo, number, LABEL_DONE)
@@ -305,13 +305,14 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
 
 def process_issue(repo: str, issue: dict, repo_dir: Path,
-                   auto_merge: bool = True, model: str = "sonnet"):
+                   auto_merge: bool = True, model: str = "sonnet",
+                   agent_timeout: int = 600):
     number = issue["number"]
     logger.info(f"  [solving] #{number}: {issue['title']}")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
     try:
-        _solve_and_finish(repo, issue, repo_dir, auto_merge, model)
+        _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout)
     except Exception as e:
         logger.error(f"  [error] #{number}: {e}")
         try:
@@ -422,18 +423,16 @@ def _sort_by_priority(issues: list[dict]) -> list[dict]:
     return sorted(issues, key=key)
 
 
-STALE_MINUTES = 15  # issues in-progress longer than this are considered stuck
-
-
-def _unstick_stale_issues(repo: str):
-    """Reset issues stuck in 'in-progress' for too long (agent crashed/timed out)."""
+def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
+    """Reset issues stuck in 'in-progress' longer than stale_timeout seconds."""
     all_issues = gh.list_open_issues(repo)
     stale = [i for i in all_issues if LABEL_IN_PROGRESS in get_label_names(i)]
 
     if not stale:
         return
 
-    # Check updatedAt to see how long they've been in-progress
+    from datetime import datetime, timezone
+
     for issue in stale:
         number = issue["number"]
         try:
@@ -441,20 +440,20 @@ def _unstick_stale_issues(repo: str):
             updated = json.loads(raw).get("updatedAt", "")
             if not updated:
                 continue
-            # Parse ISO timestamp
-            from datetime import datetime, timezone
             updated_dt = datetime.fromisoformat(updated.replace("Z", "+00:00"))
-            age_min = (datetime.now(timezone.utc) - updated_dt).total_seconds() / 60
-            if age_min > STALE_MINUTES:
-                logger.warning(f"  [unstick] #{number} stuck in-progress for {age_min:.0f}min, resetting")
+            age_sec = (datetime.now(timezone.utc) - updated_dt).total_seconds()
+            if age_sec > stale_timeout:
+                age_str = f"{age_sec / 60:.0f}min"
+                logger.warning(f"  [unstick] #{number} stuck in-progress for {age_str}, resetting")
                 gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-                gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Issue was stuck in-progress for {age_min:.0f} minutes. Resetting for retry.")
+                gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Issue was stuck in-progress for {age_str}. Resetting for retry.")
         except (RuntimeError, json.JSONDecodeError):
             pass
 
 
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
-        max_open_issues: int = 10, model: str = "sonnet", dry_run: bool = False):
+        max_open_issues: int = 10, model: str = "sonnet",
+        agent_timeout: int = 600, stale_timeout: int = 900, dry_run: bool = False):
     start = time.time()
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
@@ -465,7 +464,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     ensure_labels(repo)
 
     # Unstick issues that got abandoned mid-work
-    _unstick_stale_issues(repo)
+    _unstick_stale_issues(repo, stale_timeout)
 
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
@@ -485,7 +484,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info(f"Processing {len(to_solve)} issues")
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout): i
                 for i in to_solve
             }
             for f in as_completed(futs):
