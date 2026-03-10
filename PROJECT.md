@@ -17,11 +17,19 @@ A fully autonomous development system where you:
 - [x] PR-only mode for repos needing human review
 - [x] Git worktree isolation (agents can't corrupt working tree)
 - [x] Config-driven multi-repo support (config.yaml)
-- [x] Cron-based scheduling (configurable per repo)
+- [x] Daemon loop with configurable interval, agents, and issues per tick
 - [x] Merge conflict handling (re-solve from latest main)
 - [x] Planning phase (reads PROJECT.md, creates follow-up issues)
+- [x] Planner always runs (analyzes even at capacity, skips creation when full)
 - [x] Deploy script for Ubuntu servers
-- [x] Timestamped run summaries in logs/runs/ (markdown per run)
+- [x] Timestamped run summaries in logs/runs/
+- [x] Git lock serialization (shared threading lock for concurrent agents)
+- [x] Error backoff (consecutive failure tracking, automatic throttling)
+- [x] Self-healing (creates actionable autofix issues from failures)
+- [x] Smoke tests after merge with auto-revert on failure
+- [x] Daemon self-update (git pull before each run)
+- [x] Stale issue detection and reset
+- [x] Orphaned worktree cleanup
 
 ## Tech
 
