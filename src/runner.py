@@ -461,6 +461,10 @@ def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_br
         logger.info(f"  [pr created] #{issue_number} on {branch}")
         return True
     except RuntimeError as e:
+        err_str = str(e)
+        if "already exists" in err_str:
+            logger.info(f"  [pr exists] #{issue_number} on {branch} — reusing existing PR")
+            return True
         logger.warning(f"  [pr failed] #{issue_number}: {e}")
         return False
 

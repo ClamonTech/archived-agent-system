@@ -28,3 +28,12 @@ repos:
     agent_timeout: 600
     stale_timeout: 900
     issues_per_tick: 2
+
+  - repo: ClamonTech/agent-system-tests
+    auto_merge: false
+    max_parallel: 2
+    max_open_issues: 10
+    agent_timeout: 600
+    stale_timeout: 900
+    issues_per_tick: 2
+    max_issues_created: 15
