@@ -9,6 +9,13 @@ from pathlib import Path
 
 from src.claude import agent, ask
 
+QUOTA_ERROR_PATTERNS = ("subscription", "quota", "rate limit", "429", "401", "authentication")
+
+
+class ClaudeQuotaError(Exception):
+    pass
+
+
 AGENT_TOOLS = [
     "Read", "Edit", "Write", "Glob", "Grep",
     "Bash(git:*)", "Bash(npm:*)",
@@ -23,15 +30,21 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
     """Single agent: implement, test, push branch in the TARGET repo."""
     if create_pr:
         issue_context += "\n\nCREATE_PR: Yes — create a pull request targeting main."
-    return agent(
-        prompt=issue_context,
-        skill="solve-issue",
-        allowed_tools=AGENT_TOOLS,
-        timeout=timeout,
-        model=model,
-        repo=repo,
-        log_path=log_path,
-    )
+    try:
+        return agent(
+            prompt=issue_context,
+            skill="solve-issue",
+            allowed_tools=AGENT_TOOLS,
+            timeout=timeout,
+            model=model,
+            repo=repo,
+            log_path=log_path,
+        )
+    except RuntimeError as e:
+        msg = str(e).lower()
+        if any(p in msg for p in QUOTA_ERROR_PATTERNS):
+            raise ClaudeQuotaError(str(e)) from e
+        raise
 
 
 PLANNER_PROMPT = """\

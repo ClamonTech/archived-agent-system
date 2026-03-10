@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from src.agents import solve_issue, plan_next, AGENT_TOOLS, PLANNER_PROMPT
+import pytest
+from src.agents import solve_issue, plan_next, AGENT_TOOLS, PLANNER_PROMPT, ClaudeQuotaError
 
 
 def test_solve_issue_calls_agent_with_correct_args():
@@ -61,6 +62,25 @@ def test_plan_next_calls_ask_with_planner_prompt():
             timeout=300,
         )
         assert result == "[]"
+
+
+@pytest.mark.parametrize("error_msg", [
+    "Claude AI subscription required",
+    "rate limit exceeded",
+    "quota exhausted",
+    "error 429: too many requests",
+    "401 authentication failed",
+])
+def test_solve_issue_raises_claude_quota_error_on_quota_messages(error_msg):
+    with patch("src.agents.agent", side_effect=RuntimeError(error_msg)):
+        with pytest.raises(ClaudeQuotaError):
+            solve_issue("fix bug", repo="owner/repo")
+
+
+def test_solve_issue_reraises_non_quota_runtime_error():
+    with patch("src.agents.agent", side_effect=RuntimeError("some unexpected crash")):
+        with pytest.raises(RuntimeError):
+            solve_issue("fix bug", repo="owner/repo")
 
 
 def test_plan_next_custom_model():
