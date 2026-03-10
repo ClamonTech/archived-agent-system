@@ -8,7 +8,6 @@ Each cron tick:
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import re
@@ -23,7 +22,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MERGE_LOCK_FILE = REPO_ROOT / "logs" / ".merge.lock"
 
 LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
@@ -78,35 +76,47 @@ def _next_version() -> str:
     return f"v{max(nums) + 1}" if nums else "v1"
 
 
-def _merge_and_tag(branch: str, issue_number: int) -> str:
-    """Merge a branch into main, tag it, push. File lock safe across processes.
+def _merge_and_tag(branch: str, issue_number: int, retries: int = 3) -> str:
+    """Merge a branch into main, tag it, push.
 
-    Raises RuntimeError on merge conflict or push rejection — never force-pushes.
+    Retries on conflict or push rejection — pulls latest main and tries again.
+    Never force-pushes.
     """
-    MERGE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    lock = open(MERGE_LOCK_FILE, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # blocks until lock is available
-
+    for attempt in range(retries):
         _git("fetch origin")
         _git("checkout main")
         _git("pull origin main")
 
         try:
             _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
-        except RuntimeError as e:
-            # Merge conflict — abort and let it surface
+        except RuntimeError:
             try:
                 _git("merge --abort")
             except RuntimeError:
                 pass
-            raise RuntimeError(f"Merge conflict on {branch}: {e}") from e
+            if attempt < retries - 1:
+                logger.warning(f"Merge conflict on {branch}, retrying ({attempt + 1}/{retries})")
+                time.sleep(2)
+                continue
+            raise RuntimeError(f"Merge conflict on {branch} after {retries} attempts")
 
         version = _next_version()
         _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'")
 
-        # Plain push — no --force, will fail if remote has diverged
-        _git(f"push origin main {version}")
+        try:
+            _git(f"push origin main {version}")
+        except RuntimeError:
+            # Push rejected — someone else pushed. Reset and retry.
+            _git("reset --hard origin/main")
+            try:
+                _git(f"tag -d {version}")
+            except RuntimeError:
+                pass
+            if attempt < retries - 1:
+                logger.warning(f"Push rejected for {branch}, retrying ({attempt + 1}/{retries})")
+                time.sleep(2)
+                continue
+            raise RuntimeError(f"Push rejected for {branch} after {retries} attempts")
 
         # Clean up remote branch
         try:
@@ -115,9 +125,8 @@ def _merge_and_tag(branch: str, issue_number: int) -> str:
             pass
 
         return version
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+
+    raise RuntimeError(f"Failed to merge {branch} after {retries} attempts")
 
 
 def _extract_branch(agent_output: str) -> str | None:
