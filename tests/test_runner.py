@@ -3,11 +3,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import subprocess
+
 from src.runner import (
     _extract_branch,
     _sort_by_priority,
     _check_diff_size,
     _next_version,
+    _run_smoke_tests,
     plan_and_create_issues,
     DiffTooLarge,
 )
@@ -252,6 +255,18 @@ def test_plan_distinct_title_is_created():
     proposed = [{"title": "Implement retry backoff strategy", "body": "body", "priority": "medium"}]
     created = _run_plan(open_issues, proposed)
     assert created == ["Implement retry backoff strategy"]
+
+
+# ── _run_smoke_tests ──────────────────────────────────────────────────────────
+
+def test_run_smoke_tests_timeout_returns_false(tmp_path):
+    (tmp_path / "pytest.ini").touch()
+    with patch("src.runner.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="pytest", timeout=120)):
+        result = _run_smoke_tests(tmp_path)
+    assert result is False
+
+
+# ── plan_and_create_issues deduplication ──────────────────────────────────────
 
 
 def test_plan_mixed_dedup_and_new():

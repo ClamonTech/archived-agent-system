@@ -183,10 +183,14 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
         if any((repo_dir / f).exists() for f in check_files):
             ran_any = True
             logger.info(f"  [smoke test] running: {cmd}")
-            result = subprocess.run(
-                cmd, shell=True, cwd=str(repo_dir),
-                capture_output=True, text=True, timeout=120,
-            )
+            try:
+                result = subprocess.run(
+                    cmd, shell=True, cwd=str(repo_dir),
+                    capture_output=True, text=True, timeout=120,
+                )
+            except subprocess.TimeoutExpired:
+                logger.error(f"  [smoke test TIMEOUT] {cmd} exceeded 120s")
+                return False
             if result.returncode != 0:
                 logger.error(f"  [smoke test FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
                 return False
