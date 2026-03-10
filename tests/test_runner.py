@@ -777,6 +777,27 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
 
 # ── _merge_issue conflict re-solve string outcome ─────────────────────────────
 
+def test_merge_issue_post_merge_label_failure_still_returns_version():
+    """If add_label or close_issue fails after a successful merge, _merge_issue must still
+    return the version (not propagate the error as a failed issue)."""
+    from pathlib import Path
+    from src.runner import _merge_issue
+
+    issue = {"number": 66, "title": "Prune remote branches", "labels": []}
+
+    with (
+        patch("src.runner._merge_branch", return_value="v42"),
+        patch("src.runner._log_event"),
+        patch("src.runner.gh.comment"),
+        patch("src.runner.gh.add_label", side_effect=RuntimeError("HTTP 401: Requires authentication")),
+        patch("src.runner.gh.close_issue"),
+    ):
+        result = _merge_issue("org/repo", issue, "issue-66/prune-branches", "BRANCH: issue-66/prune-branches",
+                              Path("/fake"), "claude-opus-4-6", 600)
+
+    assert result == "v42"
+
+
 @pytest.mark.parametrize("string_outcome", ["abandoned", "no-code"])
 def test_merge_issue_conflict_resolves_string_outcome_returns_none(string_outcome):
     """_merge_issue must not crash when _solve_only returns a string after MergeConflict."""

@@ -510,9 +510,12 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         return None
 
     _log_event(repo, "issue_merged", {"number": number, "branch": branch, "version": version})
-    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged.\n\n{agent_result}")
-    gh.add_label(repo, number, LABEL_DONE)
-    gh.close_issue(repo, number)
+    try:
+        gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged.\n\n{agent_result}")
+        gh.add_label(repo, number, LABEL_DONE)
+        gh.close_issue(repo, number)
+    except RuntimeError as e:
+        logger.warning(f"  [post-merge] failed to label/close #{number}: {e}")
     logger.info(f"  [solved] #{number} → {version}")
     return version
 
