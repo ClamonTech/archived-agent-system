@@ -112,6 +112,7 @@ repos:
     agent_timeout: 600        # seconds per agent
     stale_timeout: 900        # stuck issue reset threshold
     issues_per_tick: 2        # max issues per run
+    max_issues_created: 0     # lifetime cap on planner issues (0 = unlimited)
 
   - repo: owner/production
     auto_merge: false         # create PRs for human review
@@ -176,6 +177,13 @@ See [SECURITY.md](SECURITY.md) for the full security model.
 | `autofix` | Auto-created fix issue |
 | `agent-created` | Created by the planner (not human) |
 | `priority:high/medium/low` | Planner-assigned priority |
+
+## Guardrails
+
+- **Circuit breaker** — if >50% of issues failed/reverted in the last 3 ticks, the solve phase pauses (planning still runs to close issues)
+- **Completion detection** — if the planner returns no new issues for 3 consecutive ticks with no work done, the project is marked complete and only housekeeping runs
+- **Scope budget** — `max_issues_created` caps the total lifetime issues the planner can create per repo (0 = unlimited)
+- **Squash merges** — each issue produces one clean commit on main, keeping git history readable
 
 ## Resilience
 

@@ -23,6 +23,10 @@ A fully autonomous development loop:
 - [x] Prompt injection detection in issue content
 - [x] Error backoff and self-healing (autofix issues)
 - [x] Stale issue detection and orphaned worktree cleanup
+- [x] Circuit breaker (pause on cascading failures)
+- [x] Completion detection (stop when project is idle)
+- [x] Scope budget (lifetime cap on planner-created issues)
+- [x] Squash merges (clean git history)
 
 ## Tech
 

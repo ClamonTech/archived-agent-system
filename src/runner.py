@@ -52,6 +52,84 @@ MAX_RETRIES = 3
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
 
+# Circuit breaker: pause if too many recent failures
+CIRCUIT_BREAKER_WINDOW = 3        # look at last N ticks
+CIRCUIT_BREAKER_THRESHOLD = 0.5   # pause if >50% of issues failed
+
+# Completion detection: stop creating issues after N consecutive empty plans
+IDLE_TICKS_TO_COMPLETE = 3
+
+
+# ── Run state (persisted across ticks) ────────────────────────────────────────
+
+def _run_state_path(repo: str) -> Path:
+    return _AGENT_ROOT / "logs" / repo.replace("/", "_") / "run_state.json"
+
+
+def _load_run_state(repo: str) -> dict:
+    try:
+        return json.loads(_run_state_path(repo).read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _save_run_state(repo: str, state: dict):
+    path = _run_state_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2))
+
+
+def _check_circuit_breaker(repo: str) -> str | None:
+    """Check recent tick outcomes. Returns skip reason if breaker is tripped, None otherwise."""
+    state = _load_run_state(repo)
+    recent = state.get("recent_ticks", [])[-CIRCUIT_BREAKER_WINDOW:]
+    if len(recent) < CIRCUIT_BREAKER_WINDOW:
+        return None
+
+    total_issues = sum(t.get("total", 0) for t in recent)
+    total_failed = sum(t.get("failed", 0) for t in recent)
+    total_reverted = sum(t.get("reverted", 0) for t in recent)
+
+    if total_issues == 0:
+        return None
+
+    failure_rate = (total_failed + total_reverted) / total_issues
+    if failure_rate > CIRCUIT_BREAKER_THRESHOLD:
+        return (f"circuit breaker: {total_failed + total_reverted}/{total_issues} issues "
+                f"failed/reverted in last {CIRCUIT_BREAKER_WINDOW} ticks ({failure_rate:.0%})")
+    return None
+
+
+def _is_project_complete(repo: str) -> bool:
+    """Check if the planner has returned empty create for N consecutive ticks."""
+    state = _load_run_state(repo)
+    return state.get("consecutive_empty_plans", 0) >= IDLE_TICKS_TO_COMPLETE
+
+
+def _get_lifetime_issues_created(repo: str) -> int:
+    state = _load_run_state(repo)
+    return state.get("lifetime_issues_created", 0)
+
+
+def _record_tick(repo: str, total: int, solved: int, failed: int,
+                 reverted: int, planned: int):
+    """Record tick outcome for circuit breaker and completion detection."""
+    state = _load_run_state(repo)
+
+    recent = state.get("recent_ticks", [])
+    recent.append({"total": total, "solved": solved, "failed": failed,
+                   "reverted": reverted, "ts": datetime.now(timezone.utc).isoformat()})
+    state["recent_ticks"] = recent[-10:]  # keep last 10
+
+    state["lifetime_issues_created"] = state.get("lifetime_issues_created", 0) + planned
+
+    if planned == 0 and total == 0:
+        state["consecutive_empty_plans"] = state.get("consecutive_empty_plans", 0) + 1
+    else:
+        state["consecutive_empty_plans"] = 0
+
+    _save_run_state(repo, state)
+
 
 # ── Agent logging helpers ─────────────────────────────────────────────────────
 
@@ -309,7 +387,8 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     _git(f"pull origin {default_branch}", repo_dir)
 
     try:
-        _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'", repo_dir)
+        _git(f"merge origin/{branch} --squash", repo_dir)
+        _git(f"commit -m '🔀 {branch} (closes #{issue_number})'", repo_dir)
     except RuntimeError as e:
         try:
             _git("merge --abort", repo_dir)
@@ -651,12 +730,21 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 # ── Planning phase ───────────────────────────────────────────────────────────
 
 def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
-                            model: str = "sonnet"):
-    """Always run the planner to reprioritize. Only create new issues if under cap."""
+                            model: str = "sonnet", max_issues_created: int = 0):
+    """Always run the planner to reprioritize. Only create new issues if under cap.
+    max_issues_created: lifetime cap on planner-created issues (0 = unlimited)."""
     all_issues = gh.list_open_issues(repo)
     open_count = len(all_issues)
     at_capacity = open_count >= max_open_issues
     slots = max(0, max_open_issues - open_count)
+
+    # Scope budget: check lifetime cap
+    if max_issues_created > 0:
+        created_so_far = _get_lifetime_issues_created(repo)
+        if created_so_far >= max_issues_created:
+            logger.info(f"Planning: lifetime issue cap reached ({created_so_far}/{max_issues_created}). "
+                         "Will analyze and close only.")
+            at_capacity = True
 
     if at_capacity:
         logger.info(f"Planning: {open_count} open issues (cap: {max_open_issues}), will analyze but skip creation.")
@@ -1089,15 +1177,28 @@ def _check_health(repo: str, run_outcomes: list[dict]):
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
-        issues_per_tick: int = 2, dry_run: bool = False):
+        issues_per_tick: int = 2, dry_run: bool = False,
+        max_issues_created: int = 0):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
     planned_issues: list[dict] = []
+    reverted_count = 0
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
     _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge})
     _prune_logs(repo)
+
+    # Circuit breaker — pause if too many recent failures
+    breaker_reason = _check_circuit_breaker(repo)
+    if breaker_reason and not dry_run:
+        logger.warning(f"⚡ {breaker_reason}")
+        logger.warning("Skipping solve phase this tick. Will still run planning to close issues.")
+
+    # Completion detection — skip if project is idle
+    if _is_project_complete(repo) and not dry_run:
+        logger.info(f"🏁 Project appears complete ({IDLE_TICKS_TO_COMPLETE} consecutive empty ticks). "
+                     "Running housekeeping only.")
 
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)
@@ -1125,6 +1226,10 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
     to_solve = _sort_by_priority(to_solve)[:issues_per_tick]
+
+    # Skip solve phase if circuit breaker tripped or project complete
+    if (breaker_reason or _is_project_complete(repo)) and not dry_run:
+        to_solve = []
 
     if dry_run:
         if to_solve:
@@ -1195,6 +1300,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")
                 run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+                if "reverted" in str(e).lower() or "smoke test" in str(e).lower():
+                    reverted_count += 1
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
@@ -1208,7 +1315,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     except Exception:
         open_before_plan = set()
 
-    plan_and_create_issues(repo, repo_dir, max_open_issues, model)
+    plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created)
 
     try:
         open_after_plan = gh.list_open_issues(repo)
@@ -1227,7 +1334,15 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if not dry_run:
         _check_health(repo, run_outcomes)
 
+    solved_count = len([o for o in run_outcomes if o["outcome"] == "solved"])
+    failed_count = len([o for o in run_outcomes if o["outcome"] == "failed"])
+
+    # Record tick for circuit breaker + completion detection
+    if not dry_run:
+        _record_tick(repo, total=len(run_outcomes), solved=solved_count,
+                     failed=failed_count, reverted=reverted_count,
+                     planned=len(planned_issues))
+
     _log_event(repo, "run_finished", {"duration_s": round(duration_s, 1),
-                                      "solved": len([o for o in run_outcomes if o["outcome"] == "solved"]),
-                                      "failed": len([o for o in run_outcomes if o["outcome"] == "failed"])})
+                                      "solved": solved_count, "failed": failed_count})
     logger.info(f"=== Run complete in {duration_s:.1f}s ===")

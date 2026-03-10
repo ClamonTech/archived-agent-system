@@ -43,6 +43,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "agent_timeout": int,
     "stale_timeout": int,
     "issues_per_tick": int,
+    "max_issues_created": int,
     "interval": int,
 }
 
@@ -265,6 +266,7 @@ def main():
             stale_timeout=args.stale_timeout or repo_cfg.get("stale_timeout", 900),
             issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 2),
             dry_run=args.dry_run,
+            max_issues_created=repo_cfg.get("max_issues_created", 0),
         )
 
         # Success — reset failure counter

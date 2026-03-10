@@ -11,6 +11,7 @@ repos:
   #   agent_timeout: 600          # seconds before agent process is killed
   #   stale_timeout: 900          # seconds before stuck in-progress issues are reset
   #   issues_per_tick: 2          # max issues to process per cron tick
+  #   max_issues_created: 0      # lifetime cap on planner-created issues (0 = unlimited)
 
   # Example: PR-only mode (human reviews)
   # - repo: ClamonTech/production-app
