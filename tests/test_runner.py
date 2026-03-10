@@ -442,6 +442,39 @@ def test_solved_outcome_includes_version():
     assert captured_outcomes[0].get("version") == "v7"
 
 
+def test_write_run_summary_called_when_no_issues_processed(tmp_path):
+    """_write_run_summary must be called even on planning-only ticks (empty run_outcomes)."""
+    from pathlib import Path
+    from src.runner import run
+
+    summary_calls = []
+
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+        summary_calls.append({"outcomes": outcomes, "planned": planned})
+
+    with (
+        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+        patch("src.runner._clean_git_locks"),
+        patch("src.runner.cleanup_orphaned_worktrees"),
+        patch("src.runner.get_default_branch", return_value="main"),
+        patch("src.runner.ensure_labels"),
+        patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_open_issues", return_value=[]),
+        patch("src.runner.gh.remove_label"),
+        patch("src.runner.plan_and_create_issues"),
+        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+        patch("src.runner._check_health"),
+        patch("src.runner._git"),
+        patch("src.runner._log_event"),
+        patch("src.runner._prune_logs"),
+        patch("src.runner._prune_stale_remote_branches"),
+    ):
+        run("org/repo", issues_per_tick=1)
+
+    assert len(summary_calls) == 1
+    assert summary_calls[0]["outcomes"] == []
+
+
 # ── _prune_stale_remote_branches ─────────────────────────────────────────────
 
 def test_prune_stale_remote_branches_deletes_merged():

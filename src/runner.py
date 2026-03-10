@@ -736,6 +736,9 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
         f"",
     ]
 
+    if not outcomes:
+        lines += ["_No issues processed this tick._", ""]
+
     if solved:
         lines += ["## ✅ Solved", ""]
         for o in solved:
@@ -1029,7 +1032,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pass
 
     duration_s = time.time() - start
-    if not dry_run and run_outcomes:
+    if not dry_run:
         _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues)
 
     if not dry_run:
