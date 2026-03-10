@@ -23,12 +23,12 @@ def main():
     parser.add_argument("--agents", type=int, default=2, help="Max parallel agents (default: 2)")
     parser.add_argument("--issues", type=int, default=2, help="Issues per tick (default: 2)")
     parser.add_argument("--repo", default="ClamonTech/agent-system", help="Target repo")
-    parser.add_argument("--timeout", type=int, help="Max seconds per run (default: 2x interval)")
+    parser.add_argument("--timeout", type=int, help="Max seconds per run (default: 600)")
     parser.add_argument("--dry-run", action="store_true", help="Preview mode")
     args = parser.parse_args()
 
     interval_s = args.interval
-    timeout_s = args.timeout or interval_s * 2
+    timeout_s = args.timeout or 600
 
     # Build the run.py command
     cmd = [sys.executable, "run.py", args.repo]
