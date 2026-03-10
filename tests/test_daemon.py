@@ -103,7 +103,7 @@ def test_main_loop_exits_on_stop_event(tmp_path):
         patch("daemon.subprocess.run", return_value=MagicMock(stdout="Already up to date")),
         patch("daemon.subprocess.Popen", side_effect=fake_popen),
         patch("daemon.signal.signal"),
-        patch("daemon.check_gh_auth"),
+        patch("daemon.check_dependencies"),
     ):
         daemon_mod.main()
 

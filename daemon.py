@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import datetime
 
-from src.gh import check_gh_auth
+from src.gh import check_dependencies
 
 _stop_event = threading.Event()
 _current_proc: subprocess.Popen | None = None
@@ -69,7 +69,7 @@ def main():
     if args.dry_run:
         cmd += ["--dry-run"]
 
-    check_gh_auth()
+    check_dependencies()
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)

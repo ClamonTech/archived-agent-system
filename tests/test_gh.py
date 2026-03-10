@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.gh import _is_transient, gh, list_open_issues, create_issue, check_gh_auth
+from src.gh import _is_transient, gh, list_open_issues, create_issue, check_gh_auth, check_dependencies
 
 
 # ── check_gh_auth ─────────────────────────────────────────────────────────────
@@ -20,6 +20,70 @@ def test_check_gh_auth_failure_exits():
     with patch("src.gh.subprocess.run", return_value=mock_result):
         with pytest.raises(SystemExit) as exc_info:
             check_gh_auth()
+    assert exc_info.value.code == 1
+
+
+# ── check_dependencies ────────────────────────────────────────────────────────
+
+def _ok(*_args, **_kwargs):
+    return MagicMock(returncode=0, stderr="")
+
+
+def test_check_dependencies_all_present():
+    with (
+        patch("src.gh.shutil.which", return_value="/usr/bin/tool"),
+        patch("src.gh.subprocess.run", side_effect=_ok),
+    ):
+        check_dependencies()  # should not raise
+
+
+def test_check_dependencies_missing_tool_exits():
+    def which(name):
+        return None if name == "claude" else f"/usr/bin/{name}"
+
+    with (
+        patch("src.gh.shutil.which", side_effect=which),
+        patch("src.gh.subprocess.run", side_effect=_ok),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            check_dependencies()
+    assert exc_info.value.code == 1
+
+
+def test_check_dependencies_all_missing_exits():
+    with patch("src.gh.shutil.which", return_value=None):
+        with pytest.raises(SystemExit) as exc_info:
+            check_dependencies()
+    assert exc_info.value.code == 1
+
+
+def test_check_dependencies_gh_not_authenticated_exits():
+    def run(cmd, **_kwargs):
+        if cmd[0] == "gh":
+            return MagicMock(returncode=1, stderr="not logged in")
+        return MagicMock(returncode=0, stderr="")
+
+    with (
+        patch("src.gh.shutil.which", return_value="/usr/bin/tool"),
+        patch("src.gh.subprocess.run", side_effect=run),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            check_dependencies()
+    assert exc_info.value.code == 1
+
+
+def test_check_dependencies_claude_version_fails_exits():
+    def run(cmd, **_kwargs):
+        if cmd[0] == "claude":
+            return MagicMock(returncode=1, stderr="command not found")
+        return MagicMock(returncode=0, stderr="")
+
+    with (
+        patch("src.gh.shutil.which", return_value="/usr/bin/tool"),
+        patch("src.gh.subprocess.run", side_effect=run),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            check_dependencies()
     assert exc_info.value.code == 1
 
 

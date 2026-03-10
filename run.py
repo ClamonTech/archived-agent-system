@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from src.gh import check_gh_auth
+from src.gh import check_dependencies
 from src.runner import run
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
@@ -164,7 +164,7 @@ def main():
         setup_cron(args.config)
         return
 
-    check_gh_auth()
+    check_dependencies()
 
     if args.history is not None:
         show_history(args.history, repo=args.repo)
