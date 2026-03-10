@@ -425,10 +425,30 @@ def _parse_solve_response(raw: str) -> dict:
         lines = text.splitlines()
         end = len(lines) - 1 if lines[-1].strip() == "```" else len(lines)
         text = "\n".join(lines[1:end])
+    # Try parsing as-is first
+    data = None
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Agent output is not valid JSON: {exc}\nOutput: {raw[:300]}") from exc
+    except json.JSONDecodeError:
+        # Agent may have output text before/after JSON — extract the JSON object
+        match = re.search(r'\{[^{}]*"outcome"\s*:', text)
+        if match:
+            # Find the matching closing brace
+            start = match.start()
+            depth = 0
+            for i, ch in enumerate(text[start:], start):
+                if ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            data = json.loads(text[start:i + 1])
+                        except json.JSONDecodeError:
+                            pass
+                        break
+    if data is None:
+        raise ValueError(f"Agent output is not valid JSON: could not extract JSON object\nOutput: {raw[:300]}")
     outcome = data.get("outcome", "")
     if outcome not in _VALID_OUTCOMES:
         raise ValueError(
