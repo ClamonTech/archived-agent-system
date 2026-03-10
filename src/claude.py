@@ -19,13 +19,13 @@ SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 REPOS_DIR = AGENT_ROOT / "repos"
 
-# Git identity for all agent commits — override via configure_git_identity()
-GIT_USER_NAME = "SimonCatMew"
-GIT_USER_EMAIL = "SimonCatMew@users.noreply.github.com"
+# Git identity for all agent commits — set from config.yaml via configure_git_identity()
+GIT_USER_NAME = ""
+GIT_USER_EMAIL = ""
 
 
 def configure_git_identity(name: str, email: str):
-    """Override the git identity used for agent commits."""
+    """Set the git identity used for agent commits. Called from run.py with config values."""
     global GIT_USER_NAME, GIT_USER_EMAIL
     GIT_USER_NAME = name
     GIT_USER_EMAIL = email
@@ -108,11 +108,13 @@ def ensure_repo_clone(repo: str) -> Path:
         )
         logger.info(f"Cloned {repo} → {clone_dir}")
 
-    # Set committer identity for all clones
-    subprocess.run(["git", "config", "user.name", GIT_USER_NAME], cwd=str(clone_dir),
-                    capture_output=True, text=True)
-    subprocess.run(["git", "config", "user.email", GIT_USER_EMAIL], cwd=str(clone_dir),
-                    capture_output=True, text=True)
+    # Set committer identity if configured
+    if GIT_USER_NAME:
+        subprocess.run(["git", "config", "user.name", GIT_USER_NAME], cwd=str(clone_dir),
+                        capture_output=True, text=True)
+    if GIT_USER_EMAIL:
+        subprocess.run(["git", "config", "user.email", GIT_USER_EMAIL], cwd=str(clone_dir),
+                        capture_output=True, text=True)
 
     return clone_dir
 
