@@ -1005,6 +1005,19 @@ def _sweep_pr_status(repo: str):
         number = issue["number"]
         pr = pr_by_issue.get(number)
         if not pr:
+            try:
+                raw = gh.gh(f"api repos/{repo}/git/matching-refs/heads/issue-{number}/")
+                refs = json.loads(raw) if raw else []
+                branch_exists = len(refs) > 0
+            except (RuntimeError, json.JSONDecodeError):
+                branch_exists = True
+            if not branch_exists:
+                logger.info(f"  [pr-sweep] #{number}: no PR and no branch → resetting for retry")
+                try:
+                    gh.comment(repo, number, "## 🤖 Agent\n\n🔄 No open PR found — resetting for retry.")
+                except Exception:
+                    pass
+                gh.remove_label(repo, number, LABEL_REVIEW)
             continue
 
         state = pr.get("state", "")
