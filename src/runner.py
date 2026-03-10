@@ -606,6 +606,34 @@ def _detect_repo_context(repo_dir: Path) -> str:
     return " ".join(parts) + ("." if not parts[0].endswith(".") else "")
 
 
+_LESSONS_MAX_CHARS = 5000
+
+
+def _lessons_path(repo: str) -> Path:
+    return _AGENT_ROOT / "repos" / repo.replace("/", "_") / "LESSONS.md"
+
+
+def _append_lesson(repo: str, number: int, title: str, status: str, lesson: str):
+    path = _lessons_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = f"\n## Issue #{number}: {title} ({status})\n{lesson.strip()}\n"
+    existing = path.read_text() if path.exists() else ""
+    combined = existing + entry
+    while len(combined) > _LESSONS_MAX_CHARS:
+        idx = combined.find("\n## Issue #", 1)
+        if idx == -1:
+            break
+        combined = combined[idx:]
+    path.write_text(combined)
+
+
+def _read_lessons(repo: str) -> str:
+    path = _lessons_path(repo)
+    if not path.exists():
+        return ""
+    return path.read_text().strip()
+
+
 def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
                         open_prs: list[dict] | None = None,
                         rules: str = "") -> str:
@@ -649,6 +677,11 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
             parts.append(f"\n\n--- Recently completed ---\n{summary}")
     except RuntimeError:
         pass
+
+    # Include per-repo lessons learned from past issues
+    lessons = _read_lessons(repo)
+    if lessons:
+        parts.append(f"\n\n--- Lessons learned from past issues ---\n{lessons}")
 
     # Include previous failure reasons so the agent tries a different approach
     try:
@@ -779,6 +812,18 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         gh.close_issue(repo, number)
     except RuntimeError as e:
         logger.warning(f"  [post-merge] failed to label/close #{number}: {e}")
+
+    try:
+        parsed = _parse_solve_response(agent_result)
+        summary = parsed.get("summary", "")
+        files = parsed.get("files_changed") or []
+        lesson = f"- Summary: {summary}"
+        if files:
+            lesson += f"\n- Key files: {', '.join(files[:5])}"
+        _append_lesson(repo, number, issue["title"], "solved", lesson)
+    except Exception:
+        pass
+
     logger.info(f"  [solved] #{number} → {version}")
     return version
 
@@ -851,6 +896,11 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         if failures >= MAX_RETRIES:
             gh.add_label(repo, number, LABEL_ABANDONED)
             logger.warning(f"  [abandoned] #{number} after {MAX_RETRIES} failures")
+            try:
+                _append_lesson(repo, number, issue["title"], "failed → abandoned",
+                               f"- Blocker: {str(e)[:200]}")
+            except Exception:
+                pass
         else:
             gh.add_label(repo, number, LABEL_RETRY)
             logger.info(f"  [retry queued] #{number}")

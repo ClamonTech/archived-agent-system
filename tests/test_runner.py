@@ -26,6 +26,9 @@ from src.runner import (
     LABEL_REVIEW,
     LABEL_DONE,
     _is_project_complete,
+    _append_lesson,
+    _read_lessons,
+    _LESSONS_MAX_CHARS,
 )
 
 
@@ -1456,3 +1459,59 @@ def test_is_project_complete_true_on_gh_error(tmp_path):
         patch("src.state.gh.list_open_issues", side_effect=RuntimeError("network")),
     ):
         assert _is_project_complete("org/repo") is True
+
+
+# ── Lessons learned ───────────────────────────────────────────────────────────
+
+def test_append_and_read_lessons(tmp_path):
+    from src.runner import _append_lesson, _read_lessons, _lessons_path
+    with patch("src.runner._AGENT_ROOT", tmp_path):
+        _append_lesson("org/repo", 42, "Fix login", "solved", "- Summary: Fixed auth bug\n- Key files: src/auth.py")
+        lessons = _read_lessons("org/repo")
+    assert "Issue #42" in lessons
+    assert "Fix login" in lessons
+    assert "Fixed auth bug" in lessons
+
+
+def test_read_lessons_empty_when_no_file(tmp_path):
+    from src.runner import _read_lessons
+    with patch("src.runner._AGENT_ROOT", tmp_path):
+        assert _read_lessons("org/repo") == ""
+
+
+def test_lessons_truncates_to_max_chars(tmp_path):
+    from src.runner import _append_lesson, _read_lessons, _LESSONS_MAX_CHARS
+    with patch("src.runner._AGENT_ROOT", tmp_path):
+        # Write enough lessons to exceed the max
+        for i in range(30):
+            _append_lesson("org/repo", i, f"Issue title {i}", "solved", "- Summary: " + "x" * 200)
+        content = _read_lessons("org/repo")
+    assert len(content) <= _LESSONS_MAX_CHARS
+
+
+def test_build_issue_prompt_includes_lessons(tmp_path):
+    from src.runner import _append_lesson, _build_issue_prompt
+    issue = {"number": 5, "title": "Add feature", "body": "Add a new feature"}
+
+    repo_dir = tmp_path / "external"
+    repo_dir.mkdir()
+
+    with patch("src.runner._AGENT_ROOT", tmp_path):
+        _append_lesson("org/repo", 3, "Fix bug", "solved", "- Summary: Used shlex.quote for safety")
+
+        def fake_exists(self):
+            # Allow the lessons file to be found; suppress CLAUDE.md files
+            if "LESSONS.md" in str(self):
+                return True
+            return False
+
+        with (
+            patch("src.runner.gh.gh", return_value="[]"),
+            patch("src.runner.gh.get_issue", return_value={"comments": []}),
+            patch("src.runner._detect_repo_context", return_value=""),
+            patch("pathlib.Path.exists", fake_exists),
+        ):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    assert "Lessons learned" in prompt
+    assert "shlex.quote" in prompt
