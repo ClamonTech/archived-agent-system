@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+from unittest.mock import MagicMock, patch
 
 from run import _acquire_run_lock
 
@@ -66,3 +67,69 @@ def test_acquire_run_lock_different_repos(tmp_path, monkeypatch):
     assert fh2 is not None
     fh1.close()
     fh2.close()
+
+
+def test_agent_timeout_cli_override(tmp_path):
+    run_calls = []
+
+    def fake_run(**kwargs):
+        run_calls.append(kwargs)
+
+    with (
+        patch("sys.argv", ["run.py", "owner/repo", "--agent-timeout", "900"]),
+        patch("run.load_config", side_effect=FileNotFoundError),
+        patch("run._acquire_run_lock", return_value=MagicMock()),
+        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._save_state"),
+        patch("run.check_dependencies"),
+        patch("run.run", side_effect=fake_run),
+        patch("run.os.makedirs"),
+    ):
+        import run as run_mod
+        run_mod.main()
+
+    assert run_calls[0]["agent_timeout"] == 900
+
+
+def test_agent_timeout_falls_back_to_config(tmp_path):
+    run_calls = []
+
+    def fake_run(**kwargs):
+        run_calls.append(kwargs)
+
+    with (
+        patch("sys.argv", ["run.py", "owner/repo"]),
+        patch("run.load_config", return_value={"repos": [{"repo": "owner/repo", "agent_timeout": 1200}]}),
+        patch("run._acquire_run_lock", return_value=MagicMock()),
+        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._save_state"),
+        patch("run.check_dependencies"),
+        patch("run.run", side_effect=fake_run),
+        patch("run.os.makedirs"),
+    ):
+        import run as run_mod
+        run_mod.main()
+
+    assert run_calls[0]["agent_timeout"] == 1200
+
+
+def test_agent_timeout_default_600(tmp_path):
+    run_calls = []
+
+    def fake_run(**kwargs):
+        run_calls.append(kwargs)
+
+    with (
+        patch("sys.argv", ["run.py", "owner/repo"]),
+        patch("run.load_config", side_effect=FileNotFoundError),
+        patch("run._acquire_run_lock", return_value=MagicMock()),
+        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._save_state"),
+        patch("run.check_dependencies"),
+        patch("run.run", side_effect=fake_run),
+        patch("run.os.makedirs"),
+    ):
+        import run as run_mod
+        run_mod.main()
+
+    assert run_calls[0]["agent_timeout"] == 600

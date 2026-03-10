@@ -52,6 +52,7 @@ def main():
     parser.add_argument("--repo", default="ClamonTech/agent-system", help="Target repo")
     parser.add_argument("--timeout", type=int, help="Max seconds per run (default: 600)")
     parser.add_argument("--stale-timeout", type=int, help="Seconds before stuck issues are reset (default: config or 900)")
+    parser.add_argument("--agent-timeout", type=int, help="Max seconds per agent (default: config or 600)")
     parser.add_argument("--dry-run", action="store_true", help="Preview mode")
     args = parser.parse_args()
 
@@ -66,6 +67,8 @@ def main():
         cmd += ["--issues-per-tick", str(args.issues)]
     stale_s = args.stale_timeout or int(timeout_s * 1.5)
     cmd += ["--stale-timeout", str(stale_s)]
+    if args.agent_timeout:
+        cmd += ["--agent-timeout", str(args.agent_timeout)]
     if args.dry_run:
         cmd += ["--dry-run"]
 
