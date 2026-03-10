@@ -1,62 +1,9 @@
 """Tests for config.yaml validation in run.py."""
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from run import validate_config
-
-
-def test_missing_repo_key_warns_and_skips(caplog):
-    raw = {"repos": [{"cron": "*/15 * * * *", "auto_merge": True}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert result["repos"] == []
-    assert any("missing required key 'repo'" in m for m in caplog.messages)
-
-
-def test_invalid_interval_warns_and_falls_back_to_default(caplog):
-    raw = {"repos": [{"repo": "owner/repo", "interval": "fast"}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert len(result["repos"]) == 1
-    assert result["repos"][0]["interval"] == 900
-    assert any("interval" in m and "falling back" in m for m in caplog.messages)
-
-
-def test_invalid_auto_merge_type_warns_and_skips_field(caplog):
-    raw = {"repos": [{"repo": "owner/repo", "auto_merge": "yes"}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert len(result["repos"]) == 1
-    assert "auto_merge" not in result["repos"][0]
-    assert any("auto_merge" in m for m in caplog.messages)
-
-
-def test_invalid_max_parallel_type_warns_and_skips_field(caplog):
-    raw = {"repos": [{"repo": "owner/repo", "max_parallel": "two"}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert len(result["repos"]) == 1
-    assert "max_parallel" not in result["repos"][0]
-
-
-def test_unknown_top_level_key_warns(caplog):
-    raw = {"repos": [], "extra_key": "value"}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert "extra_key" not in result
-    assert any("extra_key" in m for m in caplog.messages)
-
-
-def test_unknown_repo_key_warns_and_is_ignored(caplog):
-    raw = {"repos": [{"repo": "owner/repo", "typo_key": 42}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert len(result["repos"]) == 1
-    assert "typo_key" not in result["repos"][0]
-    assert any("typo_key" in m for m in caplog.messages)
 
 
 def test_valid_entry_passes_through():
@@ -82,29 +29,66 @@ def test_valid_entry_passes_through():
     assert result["repos"][0]["max_parallel"] == 3
 
 
-def test_non_mapping_repo_entry_warns_and_skips(caplog):
-    raw = {"repos": ["not-a-dict"]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert result["repos"] == []
-    assert any("not a mapping" in m for m in caplog.messages)
+def test_unknown_top_level_key_raises():
+    raw = {"repos": [], "extra_key": "value"}
+    with pytest.raises(ValueError, match="extra_key"):
+        validate_config(raw)
 
 
-def test_bool_rejected_for_int_field_warns(caplog):
+def test_missing_repo_key_raises():
+    raw = {"repos": [{"cron": "*/15 * * * *", "auto_merge": True}]}
+    with pytest.raises(ValueError, match="missing required key 'repo'"):
+        validate_config(raw)
+
+
+def test_unknown_repo_key_raises():
+    raw = {"repos": [{"repo": "owner/repo", "agnt_timeout": 600}]}
+    with pytest.raises(ValueError, match="agnt_timeout"):
+        validate_config(raw)
+
+
+def test_invalid_max_parallel_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "max_parallel": "three"}]}
+    with pytest.raises(ValueError, match="max_parallel"):
+        validate_config(raw)
+
+
+def test_invalid_auto_merge_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "auto_merge": "yes"}]}
+    with pytest.raises(ValueError, match="auto_merge"):
+        validate_config(raw)
+
+
+def test_invalid_interval_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "interval": "fast"}]}
+    with pytest.raises(ValueError, match="interval"):
+        validate_config(raw)
+
+
+def test_bool_rejected_for_int_field_raises():
     raw = {"repos": [{"repo": "owner/repo", "max_parallel": True}]}
-    with caplog.at_level(logging.WARNING, logger="run"):
-        result = validate_config(raw)
-    assert "max_parallel" not in result["repos"][0]
-    assert any("max_parallel" in m for m in caplog.messages)
+    with pytest.raises(ValueError, match="max_parallel"):
+        validate_config(raw)
 
 
-def test_multiple_repos_invalid_one_skipped():
+def test_non_mapping_repo_entry_raises():
+    raw = {"repos": ["not-a-dict"]}
+    with pytest.raises(ValueError, match="not a mapping"):
+        validate_config(raw)
+
+
+def test_multiple_repos_valid():
     raw = {
         "repos": [
-            {"repo": "owner/good"},
-            {"cron": "*/5 * * * *"},  # missing repo
+            {"repo": "owner/good1"},
+            {"repo": "owner/good2"},
         ]
     }
     result = validate_config(raw)
-    assert len(result["repos"]) == 1
-    assert result["repos"][0]["repo"] == "owner/good"
+    assert len(result["repos"]) == 2
+
+
+def test_empty_repos_passes():
+    raw = {"repos": []}
+    result = validate_config(raw)
+    assert result["repos"] == []

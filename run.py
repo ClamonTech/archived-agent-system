@@ -46,49 +46,31 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "interval": int,
 }
 
-_REPO_FIELD_DEFAULTS: dict[str, object] = {
-    "interval": 900,
-}
-
-
 def validate_config(raw: dict) -> dict:
     for key in raw:
         if key not in _KNOWN_TOP_LEVEL_KEYS:
-            logger.warning("config.yaml: unknown top-level key %r — ignoring", key)
+            raise ValueError(f"config.yaml: unknown top-level key {key!r}")
 
     valid_repos: list[dict] = []
     for i, entry in enumerate(raw.get("repos") or []):
         if not isinstance(entry, dict):
-            logger.warning("config.yaml: repos[%d] is not a mapping — skipping", i)
-            continue
+            raise ValueError(f"config.yaml: repos[{i}] is not a mapping")
         if "repo" not in entry:
-            logger.warning("config.yaml: repos[%d] is missing required key 'repo' — skipping", i)
-            continue
+            raise ValueError(f"config.yaml: repos[{i}] is missing required key 'repo'")
 
         cleaned: dict = {}
         for key, value in entry.items():
             if key not in _REPO_FIELD_TYPES:
-                logger.warning(
-                    "config.yaml: repos[%d] (%r): unknown key %r — ignoring",
-                    i, entry.get("repo", "?"), key,
+                raise ValueError(
+                    f"config.yaml: repos[{i}] ({entry.get('repo', '?')!r}): unknown key {key!r}"
                 )
-                continue
             expected = _REPO_FIELD_TYPES[key]
             # bool is a subclass of int — reject bools where int is expected
             type_ok = isinstance(value, expected) and not (expected is int and isinstance(value, bool))
             if not type_ok:
-                if key in _REPO_FIELD_DEFAULTS:
-                    logger.warning(
-                        "config.yaml: repos[%d] (%r): %r should be %s, got %r — falling back to %r",
-                        i, entry.get("repo", "?"), key, expected.__name__, value, _REPO_FIELD_DEFAULTS[key],
-                    )
-                    cleaned[key] = _REPO_FIELD_DEFAULTS[key]
-                else:
-                    logger.warning(
-                        "config.yaml: repos[%d] (%r): %r should be %s, got %r — skipping field",
-                        i, entry.get("repo", "?"), key, expected.__name__, value,
-                    )
-                continue
+                raise ValueError(
+                    f"config.yaml: repos[{i}] ({entry.get('repo', '?')!r}): {key!r} must be {expected.__name__}, got {value!r}"
+                )
             cleaned[key] = value
 
         valid_repos.append(cleaned)
