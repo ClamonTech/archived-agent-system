@@ -32,12 +32,12 @@ Output a JSON object with two keys:
 
 ## Close rules
 
-- ONLY close issues that have `priority:*` or `autofix` labels (these are agent-created)
-- NEVER close issues without those labels — they are human-created and must be preserved
-- Close agent-created issues that are **already done** (look at the file tree — if the feature exists, close it)
-- Close agent-created issues that are **outdated** (superseded by newer issues or recent changes)
-- Close agent-created issues that **duplicate** another open issue (keep the better-written one)
-- Do NOT close vague issues — just skip them, let the agent try to figure it out
+- ONLY close issues with the `agent-created` label
+- NEVER close issues without that label — they are human-created
+- Close if **already done** (feature exists in the file tree)
+- Close if **outdated** (superseded by newer issues or recent changes)
+- Close if **duplicate** of another open issue
+- Do NOT close vague issues — skip them
 
 ## Create rules
 

@@ -40,6 +40,7 @@ LABEL_DONE = "status:done"
 LABEL_RETRY = "status:retry"
 LABEL_ABANDONED = "status:abandoned"
 LABEL_AUTOFIX = "autofix"
+LABEL_AGENT = "agent-created"
 
 ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED}
 
@@ -86,6 +87,7 @@ def ensure_labels(repo: str):
         "priority:medium": "fbca04",
         "priority:low": "0e8a16",
         LABEL_AUTOFIX: "d876e3",
+        LABEL_AGENT: "c5def5",
     }.items():
         if name not in existing_names:
             try:
@@ -584,7 +586,6 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     to_create = plan.get("create", [])
 
     # Close outdated/done issues — only agent-created ones
-    AGENT_LABELS = {"priority:high", "priority:medium", "priority:low", LABEL_AUTOFIX}
     issue_map = {i["number"]: i for i in all_issues}
     closed_count = 0
     for item in to_close:
@@ -592,10 +593,8 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         reason = item.get("reason", "Closed by planner")
         if not number or number not in issue_map:
             continue
-        # Only close agent-created issues (have priority or autofix labels)
-        issue_labels = get_label_names(issue_map[number])
-        if not issue_labels & AGENT_LABELS:
-            logger.info(f"  [plan skip close] #{number}: human-created issue, not closing")
+        if LABEL_AGENT not in get_label_names(issue_map[number]):
+            logger.info(f"  [plan skip close] #{number}: not agent-created, skipping")
             continue
         try:
             gh.comment(repo, number, f"## 🤖 Planner\n\nClosing: {reason}")
@@ -646,7 +645,7 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
             continue
 
         try:
-            num = gh.create_issue(repo, title, body, labels=[f"priority:{priority}"])
+            num = gh.create_issue(repo, title, body, labels=[f"priority:{priority}", LABEL_AGENT])
             logger.info(f"  [planned] #{num}: {title}")
             created += 1
         except RuntimeError as e:
@@ -799,7 +798,7 @@ def _check_health(repo: str, run_outcomes: list[dict]):
         )
 
         try:
-            num = gh.create_issue(repo, title, body, labels=[LABEL_AUTOFIX, "priority:high"])
+            num = gh.create_issue(repo, title, body, labels=[LABEL_AUTOFIX, "priority:high", LABEL_AGENT])
             logger.info(f"  [autofix] created #{num}: {title}")
         except RuntimeError as e:
             logger.warning(f"  [autofix] could not create issue: {e}")
