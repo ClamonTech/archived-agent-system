@@ -14,6 +14,7 @@ from src.runner import (
     _unstick_stale_issues,
     _prune_logs,
     _prune_stale_remote_branches,
+    _build_issue_prompt,
     plan_and_create_issues,
     DiffTooLarge,
     _AGENT_ROOT,
@@ -537,6 +538,48 @@ def test_prune_stale_remote_branches_skips_invalid_branch_names():
         _prune_stale_remote_branches(Path("/fake"), "main")
 
     assert not any("push origin --delete" in c for c in git_calls)
+
+
+# ── _build_issue_prompt ───────────────────────────────────────────────────────
+
+def test_build_issue_prompt_truncates_long_body():
+    from pathlib import Path
+
+    long_body = "x" * 10000
+    issue = {"number": 1, "title": "Test issue", "body": long_body}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    assert "[...truncated]" in prompt
+    # The body section should be capped — body in prompt is at most 6000 + len("[...truncated]") chars
+    body_start = prompt.index("x")
+    body_section = prompt[body_start:]
+    assert body_section.startswith("x" * 6000)
+    assert "x" * 6001 not in body_section
+
+
+def test_build_issue_prompt_short_body_not_truncated():
+    from pathlib import Path
+
+    short_body = "A short description."
+    issue = {"number": 2, "title": "Short issue", "body": short_body}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    assert "[...truncated]" not in prompt
+    assert short_body in prompt
 
 
 def test_unstick_stale_issues_skips_active_issues():

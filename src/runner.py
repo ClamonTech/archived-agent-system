@@ -373,6 +373,8 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
     number = issue["number"]
     title = issue["title"]
     body = issue["body"] or title
+    if len(body) > 6000:
+        body = body[:6000] + "\n\n[...truncated]"
 
     parts = [f"Repository: {repo}", f"Issue #{number}: {title}", f"\n{body}"]
 
