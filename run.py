@@ -21,6 +21,7 @@ import subprocess
 import sys
 import traceback
 from datetime import datetime
+from pathlib import Path
 
 import yaml
 
@@ -103,11 +104,38 @@ def setup_cron(config_path: str = CONFIG_PATH):
         print(f"  {repo_cfg.get('cron', '*/15 * * * *')} → {repo_cfg['repo']}")
 
 
+def show_history(n: int, repo: str | None = None):
+    """Print the last N run summaries from logs/runs/ to stdout."""
+    runs_dir = Path(__file__).resolve().parent / "logs" / "runs"
+    if not runs_dir.exists():
+        print("No run summaries found (logs/runs/ does not exist).")
+        return
+
+    files = sorted(runs_dir.glob("*.md"), reverse=True)
+    if repo:
+        slug = repo.replace("/", "_")
+        files = [f for f in files if slug in f.name]
+
+    files = files[:n]
+    if not files:
+        print("No run summaries found.")
+        return
+
+    for path in reversed(files):
+        print("=" * 72)
+        print(path.read_text())
+
+    print("=" * 72)
+    print(f"({len(files)} run{'s' if len(files) != 1 else ''} shown)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the agent system")
     parser.add_argument("repo", nargs="?", help="GitHub repo (owner/repo)")
     parser.add_argument("--config", default=CONFIG_PATH, help="Path to config.yaml")
     parser.add_argument("--setup", action="store_true", help="Install cron jobs from config")
+    parser.add_argument("--history", nargs="?", const=10, type=int, metavar="N",
+                        help="Print the last N run summaries (default: 10)")
     parser.add_argument("--max-parallel", type=int, help="Max parallel agents")
     parser.add_argument("--issues-per-tick", type=int, help="Max issues per tick")
     parser.add_argument("--stale-timeout", type=int, help="Seconds before stuck issues are reset")
@@ -119,6 +147,10 @@ def main():
 
     if args.setup:
         setup_cron(args.config)
+        return
+
+    if args.history is not None:
+        show_history(args.history, repo=args.repo)
         return
 
     if not args.repo:
