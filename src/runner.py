@@ -52,12 +52,20 @@ MAX_RETRIES = 3
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
 
-# Circuit breaker: pause if too many recent failures
-CIRCUIT_BREAKER_WINDOW = 3        # look at last N ticks
-CIRCUIT_BREAKER_THRESHOLD = 0.5   # pause if >50% of issues failed
+# Circuit breaker: tiered escalation (like OpenClaw's warn → critical → hard stop)
+CIRCUIT_BREAKER_WINDOW = 3
+CB_WARN_THRESHOLD = 0.3       # 30%: log warning
+CB_THROTTLE_THRESHOLD = 0.4   # 40%: reduce issues_per_tick to 1
+CB_PAUSE_THRESHOLD = 0.5      # 50%: skip solve phase entirely
 
 # Completion detection: stop creating issues after N consecutive empty plans
 IDLE_TICKS_TO_COMPLETE = 3
+
+# Stuck agent detection: patterns in log tail that indicate a loop
+_STUCK_PATTERNS = [
+    r'(?i)(trying again|retrying|attempt \d+.*attempt \d+)',
+    r'(?i)(same error|still failing|no progress)',
+]
 
 
 # ── Run state (persisted across ticks) ────────────────────────────────────────
@@ -79,25 +87,32 @@ def _save_run_state(repo: str, state: dict):
     path.write_text(json.dumps(state, indent=2))
 
 
-def _check_circuit_breaker(repo: str) -> str | None:
-    """Check recent tick outcomes. Returns skip reason if breaker is tripped, None otherwise."""
+def _check_circuit_breaker(repo: str) -> tuple[str | None, str]:
+    """Tiered circuit breaker. Returns (skip_reason_or_None, level).
+    level: "ok" | "warn" | "throttle" | "pause"."""
     state = _load_run_state(repo)
     recent = state.get("recent_ticks", [])[-CIRCUIT_BREAKER_WINDOW:]
     if len(recent) < CIRCUIT_BREAKER_WINDOW:
-        return None
+        return None, "ok"
 
     total_issues = sum(t.get("total", 0) for t in recent)
     total_failed = sum(t.get("failed", 0) for t in recent)
     total_reverted = sum(t.get("reverted", 0) for t in recent)
 
     if total_issues == 0:
-        return None
+        return None, "ok"
 
     failure_rate = (total_failed + total_reverted) / total_issues
-    if failure_rate > CIRCUIT_BREAKER_THRESHOLD:
-        return (f"circuit breaker: {total_failed + total_reverted}/{total_issues} issues "
-                f"failed/reverted in last {CIRCUIT_BREAKER_WINDOW} ticks ({failure_rate:.0%})")
-    return None
+    detail = (f"{total_failed + total_reverted}/{total_issues} issues "
+              f"failed/reverted in last {CIRCUIT_BREAKER_WINDOW} ticks ({failure_rate:.0%})")
+
+    if failure_rate >= CB_PAUSE_THRESHOLD:
+        return f"circuit breaker PAUSE: {detail}", "pause"
+    if failure_rate >= CB_THROTTLE_THRESHOLD:
+        return f"circuit breaker THROTTLE: {detail}", "throttle"
+    if failure_rate >= CB_WARN_THRESHOLD:
+        return f"circuit breaker WARNING: {detail}", "warn"
+    return None, "ok"
 
 
 def _is_project_complete(repo: str) -> bool:
@@ -129,6 +144,29 @@ def _record_tick(repo: str, total: int, solved: int, failed: int,
         state["consecutive_empty_plans"] = 0
 
     _save_run_state(repo, state)
+
+
+def _detect_stuck_agent(log_path: Path) -> bool:
+    """Check agent log for signs of a stuck loop. Returns True if stuck."""
+    tail = _read_log_tail(log_path, n=50)
+    if not tail:
+        return False
+
+    # Check for explicit stuck patterns
+    for pattern in _STUCK_PATTERNS:
+        if re.search(pattern, tail):
+            return True
+
+    # Check for repeated lines (same output appearing 3+ times = loop)
+    lines = [l.strip() for l in tail.splitlines() if l.strip() and len(l.strip()) > 20]
+    if len(lines) >= 6:
+        from collections import Counter
+        counts = Counter(lines)
+        most_common_count = counts.most_common(1)[0][1] if counts else 0
+        if most_common_count >= 3:
+            return True
+
+    return False
 
 
 # ── Agent logging helpers ─────────────────────────────────────────────────────
@@ -703,10 +741,16 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         return "abandoned"
     except Exception as e:
         failures = _count_failures(repo, number) + 1
-        logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
-        _log_event(repo, "issue_failed", {"number": number, "attempt": failures, "reason": str(e)})
+        stuck = _detect_stuck_agent(log_path)
+        logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}"
+                     + (" [STUCK LOOP DETECTED]" if stuck else ""))
+        _log_event(repo, "issue_failed", {"number": number, "attempt": failures,
+                                          "reason": str(e), "stuck": stuck})
         tail = _read_log_tail(log_path)
         comment = f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{MAX_RETRIES}): {e}"
+        if stuck:
+            comment += "\n\n⚠️ **Stuck loop detected** — agent appeared to repeat the same actions without progress."
+            failures = MAX_RETRIES  # abandon immediately, retrying won't help
         if tail:
             comment += f"\n\n**Agent output tail:**\n```\n{tail}\n```"
         try:
@@ -1189,14 +1233,18 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge})
     _prune_logs(repo)
 
-    # Circuit breaker — pause if too many recent failures
-    breaker_reason = _check_circuit_breaker(repo)
+    # Circuit breaker — tiered: warn → throttle → pause
+    breaker_reason, breaker_level = _check_circuit_breaker(repo)
     if breaker_reason and not dry_run:
         logger.warning(f"⚡ {breaker_reason}")
-        logger.warning("Skipping solve phase this tick. Will still run planning to close issues.")
+        if breaker_level == "pause":
+            logger.warning("Skipping solve phase this tick. Planning still runs.")
+        elif breaker_level == "throttle":
+            logger.warning("Throttling to 1 issue this tick.")
 
     # Completion detection — skip if project is idle
-    if _is_project_complete(repo) and not dry_run:
+    project_complete = _is_project_complete(repo) and not dry_run
+    if project_complete:
         logger.info(f"🏁 Project appears complete ({IDLE_TICKS_TO_COMPLETE} consecutive empty ticks). "
                      "Running housekeeping only.")
 
@@ -1227,9 +1275,22 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
     to_solve = _sort_by_priority(to_solve)[:issues_per_tick]
 
-    # Skip solve phase if circuit breaker tripped or project complete
-    if (breaker_reason or _is_project_complete(repo)) and not dry_run:
-        to_solve = []
+    # Tiered circuit breaker
+    if not dry_run:
+        if breaker_level == "pause" or project_complete:
+            to_solve = []
+        elif breaker_level == "throttle":
+            to_solve = to_solve[:1]
+
+    # Early exit: nothing to solve AND no open issues to plan about → skip the tick entirely
+    if not to_solve and not all_issues and not dry_run:
+        logger.info("No issues and no open work. Skipping tick.")
+        _record_tick(repo, total=0, solved=0, failed=0, reverted=0, planned=0)
+        _write_run_summary(repo, started_at, time.time() - start, [], [])
+        _log_event(repo, "run_finished", {"duration_s": round(time.time() - start, 1),
+                                          "solved": 0, "failed": 0, "skipped": "empty"})
+        logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
+        return
 
     if dry_run:
         if to_solve:
