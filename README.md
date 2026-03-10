@@ -30,6 +30,7 @@ agent-system/
 ├── skills/
 │   └── solve-issue.md  # Agent skill prompt
 ├── run.py              # Entry point
+├── deploy.sh           # One-command Ubuntu deployment
 └── README.md
 ```
 
@@ -86,21 +87,26 @@ git reset --hard v3 # rollback to v3
 
 ## Server Deployment
 
+One command on a fresh Ubuntu machine:
+
 ```bash
 ssh your-server
+curl -sSL https://raw.githubusercontent.com/ClamonTech/agent-system/main/deploy.sh | bash -s -- owner/repo
+```
 
-# Install prerequisites
-sudo apt install python3 nodejs npm gh
-npm install -g @anthropic-ai/claude-code
+Or clone first and run locally:
 
-# Authenticate
-claude login
+```bash
+git clone https://github.com/ClamonTech/agent-system.git
+cd agent-system
+./deploy.sh owner/repo
+```
+
+The script installs all dependencies (Python, Node, gh CLI, Claude Code CLI), clones the repo to `/opt/agent-system`, and sets up a cron job. You just need to authenticate afterwards:
+
+```bash
 gh auth login
-
-# Clone and schedule
-git clone git@github.com:ClamonTech/agent-system.git /opt/agent-system
-crontab -e
-# */30 * * * * cd /opt/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
+claude login
 ```
 
 No Docker. No database. No framework.
