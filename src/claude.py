@@ -25,6 +25,7 @@ GLOBAL_RULES = (
     "- Use emoji prefixes in commit messages (e.g. '🐛 fix timeout in ask()').\n"
     "- Keep commit messages short and conventional.\n"
     "- ALWAYS create a new branch from main before making changes. Never commit directly to main.\n"
+    "- NEVER use git push --force or git push --force-with-lease. Always use plain git push.\n"
 )
 
 

@@ -79,7 +79,10 @@ def _next_version() -> str:
 
 
 def _merge_and_tag(branch: str, issue_number: int) -> str:
-    """Merge a branch into main, tag it, push. File lock safe across processes."""
+    """Merge a branch into main, tag it, push. File lock safe across processes.
+
+    Raises RuntimeError on merge conflict or push rejection — never force-pushes.
+    """
     MERGE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     lock = open(MERGE_LOCK_FILE, "w")
     try:
@@ -88,10 +91,21 @@ def _merge_and_tag(branch: str, issue_number: int) -> str:
         _git("fetch origin")
         _git("checkout main")
         _git("pull origin main")
-        _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
+
+        try:
+            _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
+        except RuntimeError as e:
+            # Merge conflict — abort and let it surface
+            try:
+                _git("merge --abort")
+            except RuntimeError:
+                pass
+            raise RuntimeError(f"Merge conflict on {branch}: {e}") from e
 
         version = _next_version()
         _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'")
+
+        # Plain push — no --force, will fail if remote has diverged
         _git(f"push origin main {version}")
 
         # Clean up remote branch
