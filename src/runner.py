@@ -121,8 +121,10 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
-def _solve_and_merge(repo: str, issue: dict):
+def _solve_and_merge(repo: str, issue: dict, _conflict_retries: int = 0):
     """Solve an issue, merge the result. Re-solves from scratch on merge conflict."""
+    if _conflict_retries >= 3:
+        raise RuntimeError("Merge conflict persisted after 3 re-solves")
     number = issue["number"]
     title = issue["title"]
     body = issue["body"] or title
@@ -165,7 +167,7 @@ def _solve_and_merge(repo: str, issue: dict):
             _git(f"push origin --delete {branch}")
         except RuntimeError:
             pass
-        return _solve_and_merge(repo, issue)
+        return _solve_and_merge(repo, issue, _conflict_retries + 1)
 
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
     gh.add_label(repo, number, LABEL_DONE)
