@@ -739,7 +739,7 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     ]
 
     if not outcomes:
-        lines += ["_No issues processed this tick._", ""]
+        lines += ["## ℹ️ No issues processed", "", "_No issues were eligible this tick (all in-progress, repo empty, etc.)._", ""]
 
     if solved:
         lines += ["## ✅ Solved", ""]
