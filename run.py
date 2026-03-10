@@ -101,9 +101,26 @@ def _save_state(repo: str, state: RepoState):
     save_repo_state(_state_file(repo), state)
 
 
+_CODE_ERROR_TYPES = ("TypeError", "ImportError", "SyntaxError", "AttributeError")
+
+
+def _last_error_is_code_error(state: RepoState) -> bool:
+    """Return True if the last recorded error was a code/import error (likely fixed by next deploy)."""
+    return any(f": {t}:" in state.last_error for t in _CODE_ERROR_TYPES)
+
+
 def _should_skip(state: RepoState) -> str | None:
     """Back off on consecutive failures. Returns skip reason or None."""
     fails = state.consecutive_failures
+
+    # Hard reset after 50 consecutive failures — backoff isn't helping
+    if fails >= 50:
+        return None
+
+    # Code errors (TypeError, ImportError, etc.) are likely already fixed by next deploy
+    if fails > 0 and _last_error_is_code_error(state):
+        return None
+
     if fails >= 10:
         # 10+ consecutive failures — skip 3 out of 4 ticks
         if state.total_runs % 4 != 0:

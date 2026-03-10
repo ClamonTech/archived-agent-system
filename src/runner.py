@@ -114,7 +114,16 @@ def _check_circuit_breaker(repo: str) -> tuple[str | None, str]:
 def _is_project_complete(repo: str) -> bool:
     """Check if the planner has returned empty create for N consecutive ticks."""
     state = _load_run_state(repo)
-    return state.get("consecutive_empty_plans", 0) >= IDLE_TICKS_TO_COMPLETE
+    if state.get("consecutive_empty_plans", 0) < IDLE_TICKS_TO_COMPLETE:
+        return False
+    try:
+        issues = gh.list_open_issues(repo)
+        unsolved = [i for i in issues if not get_label_names(i) & ALL_STATUS_LABELS]
+        if unsolved:
+            return False
+    except Exception:
+        pass
+    return True
 
 
 def _get_lifetime_issues_created(repo: str) -> int:

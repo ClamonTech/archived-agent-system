@@ -4,7 +4,7 @@ from __future__ import annotations
 import fcntl
 from unittest.mock import MagicMock, patch
 
-from run import _acquire_run_lock
+from run import _acquire_run_lock, _should_skip, _last_error_is_code_error
 from src.state import RepoState
 
 
@@ -134,3 +134,46 @@ def test_agent_timeout_default_600(tmp_path):
         run_mod.main()
 
     assert run_calls[0]["agent_timeout"] == 600
+
+
+def test_should_skip_no_failures():
+    state = RepoState(consecutive_failures=0, total_runs=1)
+    assert _should_skip(state) is None
+
+
+def test_should_skip_backoff_5_to_9():
+    state = RepoState(consecutive_failures=5, total_runs=3)
+    assert _should_skip(state) is not None
+    state.total_runs = 4
+    assert _should_skip(state) is None
+
+
+def test_should_skip_backoff_10_plus():
+    state = RepoState(consecutive_failures=10, total_runs=3)
+    assert _should_skip(state) is not None
+    state.total_runs = 4
+    assert _should_skip(state) is None
+
+
+def test_should_skip_no_backoff_for_code_error():
+    state = RepoState(
+        consecutive_failures=10,
+        total_runs=3,
+        last_error="2026-01-01T00:00:00: TypeError: run() got an unexpected keyword argument",
+    )
+    assert _should_skip(state) is None
+
+
+def test_should_skip_hard_reset_at_50():
+    state = RepoState(consecutive_failures=50, total_runs=3, last_error="2026-01-01: RuntimeError: network error")
+    assert _should_skip(state) is None
+
+
+def test_last_error_is_code_error_true():
+    state = RepoState(last_error="2026-01-01: ImportError: No module named foo")
+    assert _last_error_is_code_error(state) is True
+
+
+def test_last_error_is_code_error_false():
+    state = RepoState(last_error="2026-01-01: RuntimeError: connection refused")
+    assert _last_error_is_code_error(state) is False

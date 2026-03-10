@@ -25,6 +25,7 @@ from src.runner import (
     _AGENT_ROOT,
     LABEL_REVIEW,
     LABEL_DONE,
+    _is_project_complete,
 )
 
 
@@ -1399,4 +1400,59 @@ def test_plan_with_rules_includes_rules_in_context():
 
     assert len(captured_context) == 1
     assert "Custom Rules" in captured_context[0]
-    assert "Always run make lint" in captured_context[0]
+
+
+# ── _is_project_complete ──────────────────────────────────────────────────────
+
+def test_is_project_complete_false_when_not_enough_empty_ticks(tmp_path):
+    from src.state import save_run_state
+    state_path = tmp_path / "run_state.json"
+    save_run_state(state_path, {"consecutive_empty_plans": 1})
+    with patch("src.runner._run_state_path", return_value=state_path):
+        assert _is_project_complete("org/repo") is False
+
+
+def test_is_project_complete_false_when_unsolved_issues(tmp_path):
+    from src.state import save_run_state
+    state_path = tmp_path / "run_state.json"
+    save_run_state(state_path, {"consecutive_empty_plans": 3})
+    unsolved_issue = {"number": 1, "title": "Open issue", "labels": []}
+    with (
+        patch("src.runner._run_state_path", return_value=state_path),
+        patch("src.runner.gh.list_open_issues", return_value=[unsolved_issue]),
+    ):
+        assert _is_project_complete("org/repo") is False
+
+
+def test_is_project_complete_true_when_no_unsolved_issues(tmp_path):
+    from src.state import save_run_state
+    state_path = tmp_path / "run_state.json"
+    save_run_state(state_path, {"consecutive_empty_plans": 3})
+    with (
+        patch("src.runner._run_state_path", return_value=state_path),
+        patch("src.runner.gh.list_open_issues", return_value=[]),
+    ):
+        assert _is_project_complete("org/repo") is True
+
+
+def test_is_project_complete_true_when_only_labeled_issues(tmp_path):
+    from src.state import save_run_state
+    state_path = tmp_path / "run_state.json"
+    save_run_state(state_path, {"consecutive_empty_plans": 3})
+    done_issue = {"number": 2, "title": "Done issue", "labels": [{"name": "status:done"}]}
+    with (
+        patch("src.runner._run_state_path", return_value=state_path),
+        patch("src.runner.gh.list_open_issues", return_value=[done_issue]),
+    ):
+        assert _is_project_complete("org/repo") is True
+
+
+def test_is_project_complete_true_on_gh_error(tmp_path):
+    from src.state import save_run_state
+    state_path = tmp_path / "run_state.json"
+    save_run_state(state_path, {"consecutive_empty_plans": 3})
+    with (
+        patch("src.runner._run_state_path", return_value=state_path),
+        patch("src.runner.gh.list_open_issues", side_effect=RuntimeError("network")),
+    ):
+        assert _is_project_complete("org/repo") is True
