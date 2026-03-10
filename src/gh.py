@@ -78,9 +78,13 @@ def gh(args: str, input_text: Optional[str] = None) -> str:
     raise RuntimeError(f"gh {args} failed after retries")
 
 
-def list_open_issues(repo: str, label: Optional[str] = None) -> list[dict]:
-    """List open issues, optionally filtered by label."""
-    cmd = f"issue list --repo {repo} --state open --json number,title,labels,assignees,body --limit 50"
+def list_open_issues(repo: str, label: Optional[str] = None, limit: int = 500) -> list[dict]:
+    """List open issues, optionally filtered by label.
+
+    ``limit`` controls the maximum number of issues fetched (default 500).
+    Set it lower for faster but potentially incomplete results.
+    """
+    cmd = f"issue list --repo {repo} --state open --json number,title,labels,assignees,body --limit {limit}"
     if label:
         cmd += f" --label {label}"
     raw = gh(cmd)
@@ -126,9 +130,12 @@ def create_issue(repo: str, title: str, body: str, labels: Optional[list[str]] =
     return int(raw.strip().split("/")[-1])
 
 
-def list_prs(repo: str, label: Optional[str] = None) -> list[dict]:
-    """List open PRs, optionally filtered by label."""
-    cmd = f"pr list --repo {repo} --state open --json number,title,labels,headRefName --limit 50"
+def list_prs(repo: str, label: Optional[str] = None, limit: int = 500) -> list[dict]:
+    """List open PRs, optionally filtered by label.
+
+    ``limit`` controls the maximum number of PRs fetched (default 500).
+    """
+    cmd = f"pr list --repo {repo} --state open --json number,title,labels,headRefName --limit {limit}"
     if label:
         cmd += f" --label {label}"
     raw = gh(cmd)
