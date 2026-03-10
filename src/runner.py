@@ -234,9 +234,10 @@ def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path, default_branc
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main"):
     try:
+        import shlex
         gh.gh(
-            f'pr create --repo {repo} --head {branch} --base {default_branch} '
-            f'--title "{title}" --body-file -',
+            f'pr create --repo {repo} --head {shlex.quote(branch)} --base {default_branch} '
+            f'--title {shlex.quote(title)} --body-file -',
             input_text=f"Closes #{issue_number}\n\nAutonomously generated.",
         )
         logger.info(f"  [pr created] #{issue_number} on {branch}")
@@ -254,6 +255,9 @@ def _extract_branch(agent_output: str) -> str | None:
                 return None
             if "/" not in branch:
                 return None  # valid branches look like issue-16/short-desc
+            # Sanitize: only allow safe git branch characters
+            if not re.match(r'^[a-zA-Z0-9._/\-]+$', branch):
+                return None
             return branch
     return None
 

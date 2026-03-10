@@ -5,6 +5,7 @@ Uses 'gh' CLI (must be authenticated via 'gh auth login').
 
 import json
 import re
+import shlex
 import subprocess
 import time
 from typing import Optional
@@ -122,7 +123,7 @@ def close_issue(repo: str, number: int):
 
 def create_issue(repo: str, title: str, body: str, labels: Optional[list[str]] = None) -> int:
     """Create a new issue. Returns the issue number."""
-    cmd = f'issue create --repo {repo} --title "{title}" --body-file -'
+    cmd = f'issue create --repo {repo} --title {shlex.quote(title)} --body-file -'
     if labels:
         cmd += " --label " + ",".join(labels)
     raw = gh(cmd, input_text=body)

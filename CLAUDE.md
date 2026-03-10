@@ -31,3 +31,11 @@
 - Agents work in isolated worktrees — never modify the shared clone directly
 - Merges happen sequentially in the main thread
 - `ALL_STATUS_LABELS` gates which issues get picked up — don't remove labels from it without understanding the flow
+
+## Security
+- Never pass user-controlled strings (issue titles, branch names, bodies) into shell commands unescaped — use `shlex.quote()`
+- Branch names from agent output are validated against `^[a-zA-Z0-9._/\-]+$`
+- Issue bodies go through `--body-file -` (stdin), never interpolated into shell strings
+- Do not add `shell=True` to new subprocess calls unless absolutely necessary
+- Do not delete files outside the worktree or repo directory
+- Do not run commands that modify global system state
