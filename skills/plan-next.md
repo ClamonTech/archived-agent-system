@@ -32,12 +32,12 @@ Output a JSON object with two keys:
 
 ## Close rules
 
-- Close issues that are **already done** (look at the file tree — if the feature exists, close it)
-- Close issues that are **outdated** (superseded by newer issues or recent changes)
-- Close issues that are **too vague** to act on (no clear acceptance criteria)
-- Close issues that are **not aligned** with PROJECT.md goals
-- Close issues that **duplicate** another open issue (keep the better-written one)
-- Be aggressive — a clean backlog is better than a bloated one
+- ONLY close issues that have `priority:*` or `autofix` labels (these are agent-created)
+- NEVER close issues without those labels — they are human-created and must be preserved
+- Close agent-created issues that are **already done** (look at the file tree — if the feature exists, close it)
+- Close agent-created issues that are **outdated** (superseded by newer issues or recent changes)
+- Close agent-created issues that **duplicate** another open issue (keep the better-written one)
+- Do NOT close vague issues — just skip them, let the agent try to figure it out
 
 ## Create rules
 

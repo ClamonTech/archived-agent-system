@@ -535,7 +535,9 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         recently_closed = []
 
     open_issues = json.dumps(
-        [{"number": i["number"], "title": i["title"]} for i in all_issues], indent=2,
+        [{"number": i["number"], "title": i["title"],
+          "labels": [l["name"] for l in i.get("labels", [])]}
+         for i in all_issues], indent=2,
     )
     closed_summary = json.dumps(
         [{"number": i["number"], "title": i["title"]} for i in recently_closed], indent=2,
@@ -581,13 +583,19 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     to_close = plan.get("close", [])
     to_create = plan.get("create", [])
 
-    # Close outdated/done issues
-    open_numbers = {i["number"] for i in all_issues}
+    # Close outdated/done issues — only agent-created ones
+    AGENT_LABELS = {"priority:high", "priority:medium", "priority:low", LABEL_AUTOFIX}
+    issue_map = {i["number"]: i for i in all_issues}
     closed_count = 0
     for item in to_close:
         number = item.get("number")
         reason = item.get("reason", "Closed by planner")
-        if not number or number not in open_numbers:
+        if not number or number not in issue_map:
+            continue
+        # Only close agent-created issues (have priority or autofix labels)
+        issue_labels = get_label_names(issue_map[number])
+        if not issue_labels & AGENT_LABELS:
+            logger.info(f"  [plan skip close] #{number}: human-created issue, not closing")
             continue
         try:
             gh.comment(repo, number, f"## 🤖 Planner\n\nClosing: {reason}")
