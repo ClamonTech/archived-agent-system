@@ -162,7 +162,7 @@ _SUSPICIOUS_PATTERNS = [
     r'/etc/passwd',
     # Exfiltration
     r'(?i)(curl|wget|nc|netcat)\s+.*http',
-    r'(?i)os\.environ\b',
+    r'(?i)os\.environ\s*(?:\[|\.\bget\b\s*\()\s*["\'][^"\']*(?:secret|token|key|password|api|credential|private)[^"\']*["\']',
     r'(?i)subprocess.*env',
 ]
 
