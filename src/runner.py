@@ -205,7 +205,12 @@ def _find_branch(number: int, repo_dir: Path) -> str | None:
     try:
         refs = _git(f"ls-remote --heads origin 'issue-{number}/*'", repo_dir)
         if refs:
-            return refs.split("refs/heads/")[-1].strip()
+            branches = [
+                line.split("refs/heads/", 1)[1]
+                for line in refs.splitlines()
+                if "refs/heads/" in line
+            ]
+            return branches[-1] if branches else None
     except RuntimeError:
         pass
     return None
