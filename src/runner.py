@@ -546,8 +546,7 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     if at_capacity:
         create_instruction = (
             f"There are already {open_count} open issues (cap: {max_open_issues}). "
-            f"Do NOT create new issues. Instead, output [] and focus your analysis on "
-            f"whether existing open issues are well-prioritized and cover the right work."
+            f"Do NOT create new issues (set create to []). Focus on closing outdated/done issues."
         )
     else:
         create_instruction = f"Create at most {slots} new issues. Order by dependency (foundational first)."
@@ -563,29 +562,59 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     try:
         raw = agents.plan_next(context, model=model).strip()
-        # Extract JSON array from response — model may wrap in fences or add text
-        json_match = re.search(r'\[.*\]', raw, re.DOTALL)
-        if not json_match:
-            logger.warning(f"Planning: no JSON array found in response: {raw[:200]}")
-            return
-        new_issues = json.loads(json_match.group())
+        # Extract JSON object {close: [], create: []} or fall back to array
+        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+        if json_match:
+            plan = json.loads(json_match.group())
+        else:
+            # Fall back to old array format
+            arr_match = re.search(r'\[.*\]', raw, re.DOTALL)
+            if arr_match:
+                plan = {"close": [], "create": json.loads(arr_match.group())}
+            else:
+                logger.warning(f"Planning: no JSON found in response: {raw[:200]}")
+                return
     except (json.JSONDecodeError, RuntimeError) as e:
         logger.error(f"Planning failed: {e} — raw output: {raw[:300] if 'raw' in dir() else 'no output'}")
         return
 
-    if not new_issues:
+    to_close = plan.get("close", [])
+    to_create = plan.get("create", [])
+
+    # Close outdated/done issues
+    open_numbers = {i["number"] for i in all_issues}
+    closed_count = 0
+    for item in to_close:
+        number = item.get("number")
+        reason = item.get("reason", "Closed by planner")
+        if not number or number not in open_numbers:
+            continue
+        try:
+            gh.comment(repo, number, f"## 🤖 Planner\n\nClosing: {reason}")
+            gh.close_issue(repo, number)
+            logger.info(f"  [plan close] #{number}: {reason}")
+            closed_count += 1
+        except RuntimeError as e:
+            logger.warning(f"  [plan close failed] #{number}: {e}")
+
+    if closed_count:
+        logger.info(f"Planning: closed {closed_count} outdated issues")
+
+    if not to_create:
         logger.info("Planning: no new issues to create.")
         return
 
-    if at_capacity:
-        logger.info(f"Planning: planner suggested {len(new_issues)} issues but at capacity ({open_count}/{max_open_issues}), skipping creation.")
+    if at_capacity and closed_count == 0:
+        logger.info(f"Planning: at capacity ({open_count}/{max_open_issues}), skipping creation.")
         return
 
+    # Recalculate slots after closures
+    slots = max(0, max_open_issues - (open_count - closed_count))
     existing_titles = [i["title"] for i in all_issues]
 
     created = 0
     skipped = 0
-    for issue_data in new_issues[:slots]:
+    for issue_data in to_create[:slots]:
         title = issue_data.get("title", "")
         body = issue_data.get("body", "")
         priority = issue_data.get("priority", "medium")
@@ -617,7 +646,7 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
             logger.warning(f"  [plan skip] could not create '{title}': {e}")
 
     if skipped:
-        logger.info(f"Planning: created {created}, failed to create {skipped} issues")
+        logger.info(f"Planning: created {created}, skipped {skipped} issues")
     else:
         logger.info(f"Planning: created {created} follow-up issues")
 

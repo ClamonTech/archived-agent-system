@@ -36,8 +36,9 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
 
 PLANNER_PROMPT = """\
 You are a technical project planner. Analyze the project state and output
-ONLY a JSON array of follow-up issues. No markdown fences, no explanation.
-Output [] if the project goal is fully achieved or no PROJECT.md exists.
+ONLY a JSON object with "close" and "create" keys. No markdown fences, no explanation.
+Example: {"close": [{"number": 42, "reason": "Already done"}], "create": [{"title": "...", "body": "...", "priority": "high"}]}
+Output {"close": [], "create": []} if no changes needed.
 """
 
 
