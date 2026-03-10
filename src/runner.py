@@ -128,20 +128,6 @@ def _git(args: str, repo_dir: Path) -> str:
         return result.stdout.strip()
 
 
-def _next_version(repo_dir: Path) -> str:
-    try:
-        tags = _git("tag -l v*", repo_dir)
-    except RuntimeError:
-        tags = ""
-    if not tags:
-        return "v1"
-    nums = []
-    for t in tags.split("\n"):
-        m = re.match(r"^v(\d+)$", t.strip())
-        if m:
-            nums.append(int(m.group(1)))
-    return f"v{max(nums) + 1}" if nums else "v1"
-
 
 class MergeConflict(Exception):
     pass
@@ -245,7 +231,7 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
     return True
 
 
-def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main") -> str:
+def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main") -> str:
     """Merge branch into default branch, run smoke tests, tag, push. Auto-reverts on test failure."""
     _git("fetch origin", repo_dir)
     _check_diff_size(branch, repo_dir, default_branch)
@@ -268,16 +254,14 @@ def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path, default_branc
         _git("reset --hard HEAD~1", repo_dir)
         raise RuntimeError(f"Smoke tests failed after merging {branch} — reverted")
 
-    version = _next_version(repo_dir)
-    _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'", repo_dir)
-    _git(f"push origin {default_branch} {version}", repo_dir)
+    _git(f"push origin {default_branch}", repo_dir)
 
     try:
         _git(f"push origin --delete {branch}", repo_dir)
     except RuntimeError:
         pass
 
-    return version
+    return branch
 
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main"):
@@ -424,7 +408,7 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
     number = issue["number"]
 
     try:
-        version = _merge_and_tag(branch, number, repo_dir, default_branch)
+        _merge_branch(branch, number, repo_dir, default_branch)
     except DiffTooLarge as e:
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except MergeConflict:
@@ -440,11 +424,11 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                          default_branch, _conflict_retries + 1)
         return
 
-    _log_event(repo, "issue_merged", {"number": number, "version": version})
-    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{agent_result}")
+    _log_event(repo, "issue_merged", {"number": number, "branch": branch})
+    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged.\n\n{agent_result}")
     gh.add_label(repo, number, LABEL_DONE)
     gh.close_issue(repo, number)
-    logger.info(f"  [solved] #{number} → {version}")
+    logger.info(f"  [solved] #{number}")
 
 
 def _count_failures(repo: str, number: int) -> int:
@@ -692,7 +676,7 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     if solved:
         lines += ["## ✅ Solved", ""]
         for o in solved:
-            lines.append(f"- #{o['number']}: {o['title']} → `{o.get('version', '')}`")
+            lines.append(f"- #{o['number']}: {o['title']}")
         lines.append("")
 
     if no_code:
