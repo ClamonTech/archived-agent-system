@@ -338,6 +338,7 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
 
     _git(f"checkout {default_branch}", repo_dir)
     _git(f"pull origin {default_branch}", repo_dir)
+    _git("reset --hard HEAD", repo_dir)
 
     try:
         _git(f"merge origin/{branch} --squash", repo_dir)
@@ -345,6 +346,10 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     except RuntimeError as e:
         try:
             _git("merge --abort", repo_dir)
+        except RuntimeError:
+            pass
+        try:
+            _git("reset --hard HEAD", repo_dir)
         except RuntimeError:
             pass
         raise MergeConflict(f"Merge conflict on {branch}") from e
