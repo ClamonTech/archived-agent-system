@@ -84,12 +84,6 @@ def main():
     try:
         config = load_config(args.config)
 
-        # Set git identity from config
-        git_user = config.get("git_user", {})
-        if git_user.get("name") and git_user.get("email"):
-            from src.claude import configure_git_identity
-            configure_git_identity(git_user["name"], git_user["email"])
-
         for rc in config.get("repos", []):
             if rc["repo"] == args.repo:
                 repo_cfg = rc

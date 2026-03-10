@@ -1,10 +1,5 @@
 # Agent System Configuration
 
-# Git identity for all agent commits
-git_user:
-  name: SimonCatMew
-  email: SimonCatMew@users.noreply.github.com
-
 repos:
   # Example: auto-merge mode (fully autonomous)
   # - repo: ClamonTech/my-app

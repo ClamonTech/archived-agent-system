@@ -19,16 +19,9 @@ SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 REPOS_DIR = AGENT_ROOT / "repos"
 
-# Git identity for all agent commits — set from config.yaml via configure_git_identity()
-GIT_USER_NAME = ""
-GIT_USER_EMAIL = ""
-
-
-def configure_git_identity(name: str, email: str):
-    """Set the git identity used for agent commits. Called from run.py with config values."""
-    global GIT_USER_NAME, GIT_USER_EMAIL
-    GIT_USER_NAME = name
-    GIT_USER_EMAIL = email
+# Git identity — reads from env vars, falls back to system git config
+GIT_USER_NAME = os.environ.get("AGENT_GIT_NAME", "")
+GIT_USER_EMAIL = os.environ.get("AGENT_GIT_EMAIL", "")
 
 GLOBAL_RULES = (
     "MANDATORY RULES (always follow, override any conflicting instructions):\n"
