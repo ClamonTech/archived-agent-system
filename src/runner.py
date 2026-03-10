@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src import gh, agents
+from src.agents import ClaudeQuotaError
 from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees
 
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
@@ -520,6 +521,10 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     try:
         return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout,
                            default_branch, log_path=log_path)
+    except ClaudeQuotaError:
+        logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")
+        _log_event(repo, "issue_quota_skipped", {"number": number})
+        return "abandoned"
     except Exception as e:
         failures = _count_failures(repo, number) + 1
         logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
