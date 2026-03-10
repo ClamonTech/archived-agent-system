@@ -915,6 +915,58 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
             pass
 
 
+def _sweep_pr_status(repo: str):
+    """For needs-review issues, check PR state and update labels accordingly.
+
+    - MERGED: post comment, remove needs-review, add status:done
+    - CLOSED (unmerged): post comment, remove needs-review so issue is retried
+    """
+    issues = gh.list_open_issues(repo, label=LABEL_REVIEW)
+    if not issues:
+        return
+
+    try:
+        raw = gh.gh(f"pr list --repo {repo} --state all --json number,state,headRefName --limit 500")
+        all_prs = json.loads(raw) if raw else []
+    except (RuntimeError, json.JSONDecodeError):
+        return
+
+    pr_by_issue: dict[int, dict] = {}
+    for pr in all_prs:
+        branch = pr.get("headRefName", "")
+        m = re.match(r'^issue-(\d+)/', branch)
+        if m:
+            pr_by_issue[int(m.group(1))] = pr
+
+    for issue in issues:
+        number = issue["number"]
+        pr = pr_by_issue.get(number)
+        if not pr:
+            continue
+
+        state = pr.get("state", "")
+        pr_number = pr.get("number", "?")
+
+        if state == "MERGED":
+            logger.info(f"  [pr-sweep] #{number}: PR #{pr_number} merged → status:done")
+            try:
+                gh.comment(repo, number, f"## 🤖 Agent\n\n✅ PR #{pr_number} was merged.")
+            except Exception:
+                pass
+            gh.remove_label(repo, number, LABEL_REVIEW)
+            try:
+                gh.add_label(repo, number, LABEL_DONE)
+            except Exception:
+                pass
+        elif state == "CLOSED":
+            logger.info(f"  [pr-sweep] #{number}: PR #{pr_number} closed without merge → resetting")
+            try:
+                gh.comment(repo, number, f"## 🤖 Agent\n\n🔄 PR #{pr_number} was closed without merging. Issue reset for retry.")
+            except Exception:
+                pass
+            gh.remove_label(repo, number, LABEL_REVIEW)
+
+
 def _check_health(repo: str, run_outcomes: list[dict]):
     """Create actionable fix issues for failures so agents can self-heal."""
     failed = [o for o in run_outcomes if o["outcome"] == "failed"]
@@ -984,6 +1036,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     # Unstick issues that got abandoned mid-work
     _unstick_stale_issues(repo, stale_timeout)
+
+    # Check PR status for needs-review issues and update labels
+    _sweep_pr_status(repo)
 
     # Reset retry labels so failed issues get picked up again
     all_issues = gh.list_open_issues(repo)
