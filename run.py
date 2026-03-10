@@ -31,10 +31,77 @@ CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
 STATE_DIR = os.path.join(os.path.dirname(__file__), "logs")
 logger = logging.getLogger(__name__)
 
+_KNOWN_TOP_LEVEL_KEYS = {"repos"}
+
+_REPO_FIELD_TYPES: dict[str, type] = {
+    "repo": str,
+    "cron": str,
+    "auto_merge": bool,
+    "max_parallel": int,
+    "max_open_issues": int,
+    "model": str,
+    "agent_timeout": int,
+    "stale_timeout": int,
+    "issues_per_tick": int,
+    "interval": int,
+}
+
+_REPO_FIELD_DEFAULTS: dict[str, object] = {
+    "interval": 900,
+}
+
+
+def validate_config(raw: dict) -> dict:
+    for key in raw:
+        if key not in _KNOWN_TOP_LEVEL_KEYS:
+            logger.warning("config.yaml: unknown top-level key %r — ignoring", key)
+
+    valid_repos: list[dict] = []
+    for i, entry in enumerate(raw.get("repos") or []):
+        if not isinstance(entry, dict):
+            logger.warning("config.yaml: repos[%d] is not a mapping — skipping", i)
+            continue
+        if "repo" not in entry:
+            logger.warning("config.yaml: repos[%d] is missing required key 'repo' — skipping", i)
+            continue
+
+        cleaned: dict = {}
+        for key, value in entry.items():
+            if key not in _REPO_FIELD_TYPES:
+                logger.warning(
+                    "config.yaml: repos[%d] (%r): unknown key %r — ignoring",
+                    i, entry.get("repo", "?"), key,
+                )
+                continue
+            expected = _REPO_FIELD_TYPES[key]
+            # bool is a subclass of int — reject bools where int is expected
+            type_ok = isinstance(value, expected) and not (expected is int and isinstance(value, bool))
+            if not type_ok:
+                if key in _REPO_FIELD_DEFAULTS:
+                    logger.warning(
+                        "config.yaml: repos[%d] (%r): %r should be %s, got %r — falling back to %r",
+                        i, entry.get("repo", "?"), key, expected.__name__, value, _REPO_FIELD_DEFAULTS[key],
+                    )
+                    cleaned[key] = _REPO_FIELD_DEFAULTS[key]
+                else:
+                    logger.warning(
+                        "config.yaml: repos[%d] (%r): %r should be %s, got %r — skipping field",
+                        i, entry.get("repo", "?"), key, expected.__name__, value,
+                    )
+                continue
+            cleaned[key] = value
+
+        valid_repos.append(cleaned)
+
+    return {k: v for k, v in raw.items() if k in _KNOWN_TOP_LEVEL_KEYS} | {"repos": valid_repos}
+
 
 def load_config(path: str = CONFIG_PATH) -> dict:
     with open(path) as f:
-        return yaml.safe_load(f)
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict):
+        return {"repos": []}
+    return validate_config(raw)
 
 
 def _state_file(repo: str) -> str:
