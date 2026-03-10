@@ -279,7 +279,7 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     return version
 
 
-def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main"):
+def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main") -> bool:
     try:
         import shlex
         gh.gh(
@@ -288,8 +288,10 @@ def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_br
             input_text=f"Closes #{issue_number}\n\nAutonomously generated.",
         )
         logger.info(f"  [pr created] #{issue_number} on {branch}")
+        return True
     except RuntimeError as e:
         logger.warning(f"  [pr failed] #{issue_number}: {e}")
+        return False
 
 
 def _extract_branch(agent_output: str) -> str | None:
@@ -471,7 +473,9 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     _log_event(repo, "branch_pushed", {"number": number, "branch": branch})
 
     if not auto_merge:
-        _create_pr(repo, branch, number, title, default_branch)
+        pr_ok = _create_pr(repo, branch, number, title, default_branch)
+        if not pr_ok:
+            raise RuntimeError(f"PR creation failed for #{number} on {branch}")
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"
