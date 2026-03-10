@@ -558,7 +558,7 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
                 duplicate = True
                 break
         if duplicate:
-            logger.debug(f'[plan skip] duplicate title: "{title}"')
+            logger.info(f'[plan skip] duplicate title: "{title}"')
             skipped += 1
             continue
 
