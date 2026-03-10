@@ -76,57 +76,40 @@ def _next_version() -> str:
     return f"v{max(nums) + 1}" if nums else "v1"
 
 
-def _merge_and_tag(branch: str, issue_number: int, retries: int = 3) -> str:
-    """Merge a branch into main, tag it, push.
+def _merge_and_tag(branch: str, issue_number: int) -> str:
+    """Merge a branch into main, tag it, push. Never force-pushes.
 
-    Retries on conflict or push rejection — pulls latest main and tries again.
-    Never force-pushes.
+    Raises MergeConflict if the branch conflicts with main (caller should re-solve).
+    Raises RuntimeError on push rejection.
     """
-    for attempt in range(retries):
-        _git("fetch origin")
-        _git("checkout main")
-        _git("pull origin main")
+    _git("fetch origin")
+    _git("checkout main")
+    _git("pull origin main")
 
+    try:
+        _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
+    except RuntimeError as e:
         try:
-            _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
-        except RuntimeError:
-            try:
-                _git("merge --abort")
-            except RuntimeError:
-                pass
-            if attempt < retries - 1:
-                logger.warning(f"Merge conflict on {branch}, retrying ({attempt + 1}/{retries})")
-                time.sleep(2)
-                continue
-            raise RuntimeError(f"Merge conflict on {branch} after {retries} attempts")
-
-        version = _next_version()
-        _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'")
-
-        try:
-            _git(f"push origin main {version}")
-        except RuntimeError:
-            # Push rejected — someone else pushed. Reset and retry.
-            _git("reset --hard origin/main")
-            try:
-                _git(f"tag -d {version}")
-            except RuntimeError:
-                pass
-            if attempt < retries - 1:
-                logger.warning(f"Push rejected for {branch}, retrying ({attempt + 1}/{retries})")
-                time.sleep(2)
-                continue
-            raise RuntimeError(f"Push rejected for {branch} after {retries} attempts")
-
-        # Clean up remote branch
-        try:
-            _git(f"push origin --delete {branch}")
+            _git("merge --abort")
         except RuntimeError:
             pass
+        raise MergeConflict(f"Merge conflict on {branch}") from e
 
-        return version
+    version = _next_version()
+    _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'")
+    _git(f"push origin main {version}")
 
-    raise RuntimeError(f"Failed to merge {branch} after {retries} attempts")
+    # Clean up remote branch
+    try:
+        _git(f"push origin --delete {branch}")
+    except RuntimeError:
+        pass
+
+    return version
+
+
+class MergeConflict(Exception):
+    pass
 
 
 def _extract_branch(agent_output: str) -> str | None:
@@ -138,70 +121,82 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
-def process_issue(repo: str, issue: dict):
-    """One agent solves one issue, then runner merges + tags."""
+def _solve_and_merge(repo: str, issue: dict, attempt: int = 1, max_attempts: int = 2):
+    """Solve an issue, merge the result. Re-solves from scratch on merge conflict."""
     number = issue["number"]
     title = issue["title"]
     body = issue["body"] or title
 
-    logger.info(f"  [solving] #{number}: {title}")
-    gh.add_label(repo, number, LABEL_IN_PROGRESS)
-
     prompt = f"Repository: {repo}\nIssue #{number}: {title}\n\n{body}"
+    result = agents.solve_issue(prompt)
+    result_upper = result.upper()
+
+    if "NEEDS_INFO" in result_upper:
+        gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
+        gh.add_label(repo, number, LABEL_FAILED)
+        return
+
+    branch = _extract_branch(result)
+
+    if not branch and "FAIL" in result_upper:
+        gh.comment(repo, number, f"## 🤖 Agent\n\nCould not resolve:\n\n{result}")
+        gh.add_label(repo, number, LABEL_FAILED)
+        return
+
+    if not branch:
+        try:
+            refs = _git(f"ls-remote --heads origin 'issue-{number}/*'")
+            if refs:
+                branch = refs.split("refs/heads/")[-1].strip()
+        except RuntimeError:
+            pass
+
+    if not branch:
+        gh.comment(repo, number, f"## 🤖 Agent\n\nAgent ran but no branch was pushed.\n\n{result}")
+        gh.add_label(repo, number, LABEL_FAILED)
+        return
 
     try:
-        result = agents.solve_issue(prompt)
-        result_upper = result.upper()
-
-        if "NEEDS_INFO" in result_upper:
-            gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
-            gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-            gh.add_label(repo, number, LABEL_FAILED)
-            logger.info(f"  [needs-info] #{number}")
-            return
-
-        branch = _extract_branch(result)
-
-        if not branch and "FAIL" in result_upper:
-            gh.comment(repo, number, f"## 🤖 Agent\n\nCould not resolve:\n\n{result}")
-            gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-            gh.add_label(repo, number, LABEL_FAILED)
-            logger.info(f"  [failed] #{number}")
-            return
-
-        if not branch:
-            # Try to find branch by convention
-            try:
-                refs = _git(f"ls-remote --heads origin 'issue-{number}/*'")
-                if refs:
-                    branch = refs.split("refs/heads/")[-1].strip()
-            except RuntimeError:
-                pass
-
-        if not branch:
-            gh.comment(repo, number, f"## 🤖 Agent\n\nAgent ran but no branch was pushed.\n\n{result}")
-            gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-            gh.add_label(repo, number, LABEL_FAILED)
-            logger.info(f"  [no branch] #{number}")
-            return
-
-        # Merge, tag, push
         version = _merge_and_tag(branch, number)
+    except MergeConflict:
+        # Delete the conflicting branch and re-solve from latest main
+        try:
+            _git(f"push origin --delete {branch}")
+        except RuntimeError:
+            pass
 
-        gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
-        gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-        gh.add_label(repo, number, LABEL_DONE)
-        gh.close_issue(repo, number)
-        logger.info(f"  [solved] #{number} → {version}")
+        if attempt < max_attempts:
+            logger.warning(f"  [conflict] #{number}: re-solving from latest main (attempt {attempt + 1})")
+            _solve_and_merge(repo, issue, attempt + 1, max_attempts)
+            return
 
+        gh.comment(repo, number, f"## 🤖 Agent\n\nMerge conflict after {max_attempts} attempts.")
+        gh.add_label(repo, number, LABEL_FAILED)
+        return
+
+    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
+    gh.add_label(repo, number, LABEL_DONE)
+    gh.close_issue(repo, number)
+    logger.info(f"  [solved] #{number} → {version}")
+
+
+def process_issue(repo: str, issue: dict):
+    """One agent solves one issue, then runner merges + tags."""
+    number = issue["number"]
+    logger.info(f"  [solving] #{number}: {issue['title']}")
+    gh.add_label(repo, number, LABEL_IN_PROGRESS)
+
+    try:
+        _solve_and_merge(repo, issue)
     except Exception as e:
         logger.error(f"  [error] #{number}: {e}")
         try:
             gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Failed: {e}")
         except Exception:
             pass
-        gh.remove_label(repo, number, LABEL_IN_PROGRESS)
         gh.add_label(repo, number, LABEL_FAILED)
+    finally:
+        gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
 
 def run(repo: str, max_parallel: int = 3, dry_run: bool = False):
