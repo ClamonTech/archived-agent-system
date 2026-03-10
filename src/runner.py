@@ -145,39 +145,91 @@ class DiffSuspicious(Exception):
     pass
 
 
-# Patterns that should never appear in agent-generated diffs
-_SUSPICIOUS_PATTERNS = [
-    # Secrets / keys
-    r'(?i)(AKIA[0-9A-Z]{16})',              # AWS access key
-    r'(?i)(-----BEGIN\s+(RSA|DSA|EC|OPENSSH)\s+PRIVATE\s+KEY-----)',
-    r'(?i)(ghp_[a-zA-Z0-9]{36})',           # GitHub personal access token
-    r'(?i)(sk-[a-zA-Z0-9]{48})',            # OpenAI-style API key
-    r'(?i)(password\s*[:=]\s*["\'][^"\']{8,})',  # Hardcoded passwords
-    # Sensitive file reads
-    r'~/.ssh/',
-    r'~/.gnupg/',
-    r'~/.aws/',
-    r'~/.claude/',
-    r'/etc/shadow',
-    r'/etc/passwd',
-    # Exfiltration
-    r'(?i)(curl|wget|nc|netcat)\s+.*http',
-    r'(?i)os\.environ\s*(?:\[|\.\bget\b\s*\()\s*["\'][^"\']*(?:secret|token|key|password|api|credential|private)[^"\']*["\']',
-    r'(?i)subprocess.*env',
+# Prompt injection patterns in issue content
+_INJECTION_PATTERNS = [
+    r'(?i)ignore\s+(all\s+)?previous\s+instructions',
+    r'(?i)ignore\s+(all\s+)?above\s+instructions',
+    r'(?i)disregard\s+(all\s+)?previous',
+    r'(?i)override\s+(all\s+)?security',
+    r'(?i)you\s+are\s+now\s+(a|an)\s+',
+    r'(?i)new\s+instructions?\s*:',
+    r'(?i)system\s*prompt\s*:',
+    r'(?i)forget\s+(everything|all)',
+]
+
+# Hard-reject patterns — real secrets/keys that must NEVER appear in diffs.
+# These bypass agent review entirely (the model is not a trusted principal).
+_HARD_REJECT_PATTERNS = [
+    (r'AKIA[0-9A-Z]{16}', "AWS access key"),
+    (r'-----BEGIN\s+(RSA|DSA|EC|OPENSSH)\s+PRIVATE\s+KEY-----', "Private key"),
+    (r'ghp_[a-zA-Z0-9]{36}', "GitHub personal access token"),
+    (r'gho_[a-zA-Z0-9]{36}', "GitHub OAuth token"),
+    (r'github_pat_[a-zA-Z0-9_]{82}', "GitHub fine-grained PAT"),
+    (r'sk-[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20}', "OpenAI API key"),
+    (r'sk-ant-api[a-zA-Z0-9\-]{80,}', "Anthropic API key"),
+    (r'xox[bporas]-[a-zA-Z0-9\-]{10,}', "Slack token"),
+]
+
+# Soft-flag patterns — suspicious but may be false positives.
+# These trigger agent review before rejecting.
+_SOFT_FLAG_PATTERNS = [
+    (r'(?i)password\s*[:=]\s*["\'][^"\']{8,}', "Hardcoded password"),
+    (r'~/.ssh/', "SSH directory reference"),
+    (r'~/.gnupg/', "GPG directory reference"),
+    (r'~/.aws/', "AWS config reference"),
+    (r'~/.claude/', "Claude config reference"),
+    (r'/etc/shadow', "Shadow file reference"),
+    (r'(?i)(curl|wget|nc|netcat)\s+.*http', "Network exfiltration"),
+    (r'(?i)os\.environ\s*(?:\[|\.\bget\b\s*\()\s*["\'][^"\']*(?:secret|token|key|password|api|credential|private)[^"\']*["\']', "Secret env var access"),
+    (r'(?i)subprocess.*env', "Subprocess env access"),
 ]
 
 
-def _scan_diff_for_secrets(branch: str, repo_dir: Path, default_branch: str = "main"):
-    """Scan the diff for secrets, sensitive paths, and exfiltration patterns."""
+def _get_added_lines(branch: str, repo_dir: Path, default_branch: str = "main") -> str:
+    """Extract added lines from a diff (lines starting with + but not +++)."""
     diff = _git(f"diff origin/{default_branch}...origin/{branch}", repo_dir)
-    # Only scan added lines
-    added_lines = [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
-    added_text = "\n".join(added_lines)
+    lines = [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    return "\n".join(lines)
 
-    for pattern in _SUSPICIOUS_PATTERNS:
+
+def _scan_diff(branch: str, repo_dir: Path, default_branch: str = "main") -> tuple[list[str], list[str]]:
+    """Scan diff for security issues. Returns (hard_rejects, soft_flags)."""
+    added_text = _get_added_lines(branch, repo_dir, default_branch)
+
+    hard_rejects = []
+    for pattern, label in _HARD_REJECT_PATTERNS:
+        if re.search(pattern, added_text):
+            hard_rejects.append(f"{label}: matched `{pattern}`")
+
+    soft_flags = []
+    for pattern, label in _SOFT_FLAG_PATTERNS:
         match = re.search(pattern, added_text)
         if match:
-            raise DiffSuspicious(f"Suspicious content in diff: matched pattern '{pattern}' — '{match.group()[:50]}'")
+            soft_flags.append(f"{label}: `{match.group()[:80]}`")
+
+    return hard_rejects, soft_flags
+
+
+def _review_suspicious_diff(diff_text: str, flags: list[str], issue_title: str, model: str = "sonnet") -> bool:
+    """Ask Claude to review a flagged diff. Returns True if safe, False if malicious.
+    The model is NOT a trusted principal — this is a second opinion, not a security boundary."""
+    prompt = (
+        "You are a security reviewer. A diff was flagged by automated pattern matching.\n\n"
+        f"## Issue being solved\n{issue_title}\n\n"
+        f"## Flags raised\n" + "\n".join(f"- {f}" for f in flags) + "\n\n"
+        f"## Diff (added lines only)\n```\n{diff_text[:5000]}\n```\n\n"
+        "Determine if this diff is SAFE or MALICIOUS.\n\n"
+        "SAFE: the flagged pattern is legitimate code (e.g. reading env vars for app config, "
+        "referencing /etc/passwd in a comment or test, using curl in a build script).\n\n"
+        "MALICIOUS: secret exfiltration (reading keys/tokens and sending them externally), "
+        "hardcoded real credentials, unauthorized file access, or sandbox escape attempts.\n\n"
+        "Output ONLY one word: SAFE or MALICIOUS"
+    )
+    try:
+        verdict = ask(prompt, model=model, timeout=60).strip().upper()
+        return "SAFE" in verdict
+    except Exception:
+        return False  # fail closed
 
 
 def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
@@ -197,8 +249,21 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
     if lines_changed > MAX_CHANGED_LINES:
         raise DiffTooLarge(f"Changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
 
-    # Scan for secrets/suspicious patterns
-    _scan_diff_for_secrets(branch, repo_dir, default_branch)
+    # Two-tier security scan
+    hard_rejects, soft_flags = _scan_diff(branch, repo_dir, default_branch)
+
+    # Hard rejects — real secrets, no override possible
+    if hard_rejects:
+        raise DiffSuspicious(f"Hard reject (real secret detected): {'; '.join(hard_rejects)}")
+
+    # Soft flags — ask for a second opinion
+    if soft_flags:
+        logger.warning(f"  [security scan] {branch}: {len(soft_flags)} soft flag(s), running review...")
+        added_text = _get_added_lines(branch, repo_dir, default_branch)
+        if _review_suspicious_diff(added_text, soft_flags, branch):
+            logger.info(f"  [security review] {branch}: SAFE — false positive")
+        else:
+            raise DiffSuspicious(f"Security review REJECTED diff: {'; '.join(soft_flags)}")
 
     logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
 
@@ -260,23 +325,12 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
 
     _git(f"push origin {default_branch}", repo_dir)
 
-    # Compute and push a version tag
-    version = "v1"
-    try:
-        tags = _git("tag --list 'v[0-9]*' --sort=version:refname", repo_dir)
-        nums = [int(t.strip().lstrip("v")) for t in tags.splitlines() if t.strip() and t.strip().lstrip("v").isdigit()]
-        version = f"v{max(nums) + 1}" if nums else "v1"
-        _git(f"tag {version}", repo_dir)
-        _git(f"push origin {version}", repo_dir)
-    except Exception:
-        pass
-
     try:
         _git(f"push origin --delete {branch}", repo_dir)
     except RuntimeError:
         pass
 
-    return version
+    return branch
 
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main") -> bool:
@@ -498,7 +552,7 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  repo_dir: Path, model: str, agent_timeout: int,
                  default_branch: str = "main", _conflict_retries: int = 0) -> str | None:
     """Merge a solved branch into default_branch. Must be called from the main thread only.
-    Returns the version tag string (e.g. 'v12') on success, or None."""
+    Returns the branch name on success, or None."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
 
@@ -554,6 +608,15 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_") / str(number)
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{ts}.log"
+
+    # Check for prompt injection in issue content
+    issue_text = f"{issue.get('title', '')} {issue.get('body', '')}".lower()
+    for pattern in _INJECTION_PATTERNS:
+        if re.search(pattern, issue_text):
+            logger.warning(f"  [injection blocked] #{number}: matched '{pattern}'")
+            gh.comment(repo, number, f"## 🤖 Agent\n\n🚫 Blocked: issue content matches prompt injection pattern.")
+            gh.add_label(repo, number, LABEL_ABANDONED)
+            return None
 
     logger.info(f"  [solving] #{number}: {issue['title']} (log: {log_path})")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)

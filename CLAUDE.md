@@ -13,7 +13,7 @@
 
 ## Testing
 - Tests live in `tests/`
-- Run with `python3 -m pytest --tb=short -q`
+- Run with `python3 -m pytest --ignore=repos --tb=short -q`
 - All existing tests must pass before pushing
 - If you add new functionality, add a test for it
 
@@ -33,9 +33,12 @@
 - `ALL_STATUS_LABELS` gates which issues get picked up — don't remove labels from it without understanding the flow
 
 ## Security
+- The model is NOT a trusted principal — security relies on external controls, not prompt compliance
+- Two-tier diff scan: `_HARD_REJECT_PATTERNS` (unconditional block) vs `_SOFT_FLAG_PATTERNS` (agent review)
 - Never pass user-controlled strings (issue titles, branch names, bodies) into shell commands unescaped — use `shlex.quote()`
 - Branch names from agent output are validated against `^[a-zA-Z0-9._/\-]+$`
 - Issue bodies go through `--body-file -` (stdin), never interpolated into shell strings
 - Do not add `shell=True` to new subprocess calls unless absolutely necessary
 - Do not delete files outside the worktree or repo directory
 - Do not run commands that modify global system state
+- See SECURITY.md for the full security model

@@ -124,8 +124,9 @@ def test_sort_empty():
 # ── _check_diff_size ──────────────────────────────────────────────────────────
 
 def _patch_git_responses(files_output, stat_output, diff_output=""):
-    """Patch _git to return files_output on first call, stat_output on second, diff_output on third."""
-    responses = iter([files_output, stat_output, diff_output])
+    """Patch _git to return files_output on first call, stat_output on second,
+    diff_output on third (scan) and fourth (review added lines) calls."""
+    responses = iter([files_output, stat_output, diff_output, diff_output])
     return patch("src.runner._git", side_effect=lambda *a, **kw: next(responses))
 
 
@@ -185,14 +186,15 @@ def test_check_diff_size_os_environ_items_no_false_positive():
 
 
 def test_check_diff_size_os_environ_secret_key_flagged():
-    """os.environ access to a secret-looking key must raise DiffSuspicious."""
+    """os.environ access to a secret-looking key must raise DiffSuspicious when review rejects."""
     from pathlib import Path
     files = "src/foo.py"
     stat = "1 file changed, 1 insertion(+)"
     diff = '+token = os.environ.get("GITHUB_TOKEN")\n'
     with _patch_git_responses(files, stat, diff):
-        with pytest.raises(DiffSuspicious):
-            _check_diff_size("issue-99/branch", Path("/fake"))
+        with patch("src.runner._review_suspicious_diff", return_value=False):
+            with pytest.raises(DiffSuspicious):
+                _check_diff_size("issue-99/branch", Path("/fake"))
 
 
 # ── plan_and_create_issues deduplication ──────────────────────────────────────
@@ -773,7 +775,7 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
     assert len(captured_outcomes) == 1
     assert captured_outcomes[0]["number"] == 12
     assert captured_outcomes[0]["outcome"] == "failed"
-    # Must be abandoned, not retried
+    # Must be abandoned immediately, not retried
     assert "status:abandoned" in add_label_calls
     assert "status:retry" not in add_label_calls
 

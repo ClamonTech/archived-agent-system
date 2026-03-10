@@ -1,28 +1,37 @@
 # Agent System
 
-Autonomous AI agent that resolves GitHub issues, creates follow-up issues, and iteratively builds features overnight. One agent per issue, fully unattended.
+Autonomous AI agent that resolves GitHub issues, plans follow-ups, and iteratively builds features — fully unattended. Point it at a repo with a `PROJECT.md`, create one seed issue, and wake up to a working application.
 
-Uses Claude Code CLI with your subscription — no API key needed.
+Uses [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) with your subscription (no API key) and [GitHub CLI](https://cli.github.com/) for all GitHub interactions.
 
-## How It Works
+## How it works
 
 ```
-Daemon fires (every N seconds, configurable)
-  → Pull latest agent-system code (self-updating)
-  → Find open issues without a status label
-  → For each issue (parallel, serialized git ops):
-      → Agent implements the fix in an isolated git worktree
-      → Runs tests, commits, pushes branch
-      → Auto-merge mode: merge to main, tag a version (v1, v2, v3...)
-      → PR-only mode: create a PR for human review
-      → Smoke tests after merge — auto-revert on failure
-      → Close the issue
-  → Self-heal: create actionable fix issues for failures
-  → Plan next: analyze project goal, create follow-up issues
-  → Repeat — overnight, a single prompt becomes a full app
+Daemon loop (every N seconds, configurable)
+  │
+  ├─ Self-update (git pull latest agent-system code)
+  ├─ Clone/pull target repo
+  ├─ Unstick stale issues
+  │
+  ├─ Solve phase (parallel)
+  │   ├─ Pick open issues sorted by priority
+  │   ├─ Pre-solve: prompt injection scan on issue content
+  │   ├─ Agent implements fix in isolated git worktree
+  │   ├─ Push branch
+  │   └─ Auto-merge or create PR (per config)
+  │       ├─ Two-tier diff security scan (hard reject + soft review)
+  │       ├─ Smoke tests — auto-revert on failure
+  │       └─ Close issue
+  │
+  ├─ Self-heal: create autofix issues from failures
+  │
+  └─ Plan phase
+      ├─ Read PROJECT.md + file tree + open/closed issues
+      ├─ Close outdated issues
+      └─ Create follow-up issues (capped, deduplicated)
 ```
 
-## Self-Evolving Projects
+## Self-evolving projects
 
 Create a `PROJECT.md` in your target repo with the overall goal:
 
@@ -33,55 +42,75 @@ Features: step logging, daily/weekly charts, goal setting, streaks.
 Tech: Python FastAPI backend, SQLite, vanilla JS frontend.
 ```
 
-Then create one seed issue ("Set up project structure"). The agent system will:
+Create one seed issue ("Set up project structure"). The system will:
 1. Solve the issue
-2. Read PROJECT.md, analyze what's done vs what's needed
+2. Read `PROJECT.md`, analyze what exists vs what's needed
 3. Create follow-up issues (capped at `max_open_issues`)
 4. Solve those on the next tick
 5. Repeat until the project goal is complete
 
-## Quick Start
+## Requirements
+
+- Python 3.9+
+- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`) — authenticated
+- [GitHub CLI](https://cli.github.com/) (`gh`) — authenticated with repo access
+
+## Quick start
 
 ```bash
-# Run the daemon (recommended)
-python daemon.py
+git clone https://github.com/ClamonTech/agent-system.git
+cd agent-system
+pip install -r requirements.txt
 
-# With custom settings
-python daemon.py --interval 900 --agents 2 --issues 2 --timeout 600
+# Authenticate
+gh auth login
+claude auth login
 
-# Or run once
-python run.py ClamonTech/my-repo
-
-# Preview without running
+# Preview what would happen
 python run.py ClamonTech/my-repo --dry-run
+
+# Run the daemon
+python daemon.py --repo ClamonTech/my-repo
 ```
 
-## Daemon Options
+## Usage
 
+### Daemon (recommended)
+
+```bash
+python daemon.py [options]
 ```
---interval    Seconds between runs (default: 900)
---agents      Max parallel agents (default: 2)
---issues      Issues per tick (default: 2)
---timeout     Max seconds per run (default: 600)
---stale-timeout  Seconds before stuck issues reset (default: 1.5x timeout)
---repo        Target repo (default: ClamonTech/agent-system)
---dry-run     Preview mode
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--repo` | `ClamonTech/agent-system` | Target repository |
+| `--interval` | `900` | Seconds between runs |
+| `--agents` | `2` | Max parallel agents |
+| `--issues` | `2` | Issues per tick |
+| `--timeout` | `600` | Max seconds per run |
+| `--stale-timeout` | `1.5x timeout` | Seconds before stuck issues reset |
+| `--agent-timeout` | `600` | Max seconds per agent |
+| `--dry-run` | | Preview mode |
+
+### Single run
+
+```bash
+python run.py ClamonTech/my-repo [--dry-run] [--max-parallel 3] [--issues-per-tick 2]
 ```
 
 ## Configuration
 
-Edit `config.yaml` to define target repos:
+`config.yaml` defines target repos and per-repo settings:
 
 ```yaml
 repos:
   - repo: owner/my-app
-    cron: "*/15 * * * *"      # for cron mode
-    auto_merge: true          # merge automatically
+    auto_merge: true          # merge to main automatically
     max_parallel: 3           # concurrent agents
-    max_open_issues: 30       # cap on agent-created issues
-    model: sonnet             # claude model
+    max_open_issues: 30       # backlog cap
+    model: sonnet             # Claude model
     agent_timeout: 600        # seconds per agent
-    stale_timeout: 900        # seconds before stuck issues reset
+    stale_timeout: 900        # stuck issue reset threshold
     issues_per_tick: 2        # max issues per run
 
   - repo: owner/production
@@ -94,68 +123,87 @@ repos:
 
 ```
 agent-system/
-├── src/
-│   ├── claude.py       # Claude CLI wrapper, worktree management, git lock serialization
-│   ├── gh.py           # GitHub CLI wrapper with retry logic
-│   ├── agents.py       # Agent definitions: solve_issue(), plan_next()
-│   └── runner.py       # Main loop: solve → merge/PR → health check → plan
-├── skills/
-│   ├── solve-issue.md  # Implementation skill
-│   └── plan-next.md    # Planning skill (generates follow-up issues)
-├── config.yaml         # Repo targets and settings
-├── daemon.py           # Loop runner (self-updating, configurable)
+├── daemon.py           # Loop runner (self-updating)
 ├── run.py              # Single-run entry point + error backoff
-├── deploy.sh           # One-command Ubuntu deployment
-└── logs/
-    ├── runs/           # Timestamped markdown run summaries
-    └── .state_*.json   # Per-repo failure tracking
+├── config.yaml         # Repo targets and settings
+├── src/
+│   ├── runner.py       # Core loop: solve → merge → health → plan
+│   ├── claude.py       # Claude CLI wrapper, worktree management
+│   ├── agents.py       # Agent definitions (solve_issue, plan_next)
+│   └── gh.py           # GitHub CLI wrapper with retry logic
+├── skills/
+│   ├── solve-issue.md  # Implementation prompt
+│   └── plan-next.md    # Planning prompt
+├── tests/              # Test suite (pytest)
+└── logs/               # Run summaries, per-issue logs, events
 ```
 
-## Resilience
+### Key design decisions
 
-- **Git lock serialization** — shared threading lock prevents concurrent git ops from deadlocking
-- **Stale lock cleanup** — removes orphaned `.git/*.lock` files at run start
-- **Error backoff** — tracks consecutive failures; backs off after 5 (every other tick) and 10 (1 in 4 ticks)
-- **Self-healing** — creates actionable `autofix` issues from failures so agents fix their own problems
-- **Smoke tests** — auto-detects test runner, reverts merge on failure
-- **Merge conflict retry** — re-solves from latest main (up to 3 attempts)
-- **Stale issue detection** — resets stuck in-progress issues after timeout
-- **Daemon self-update** — pulls latest code before each run
+- **Worktree isolation** — each agent works in a temporary `git worktree`, never touching the shared clone
+- **Serialized git ops** — a shared `threading.Lock` prevents concurrent git operations on the repo clone
+- **Sequential merges** — agents solve in parallel, but merges happen one at a time in the main thread
+- **Fail closed** — security scans reject by default; agent review is a second opinion, not a trust boundary
 
-## Issue Labels
+## Security
+
+See [SECURITY.md](SECURITY.md) for the full security model.
+
+**Input validation:**
+- Issue content is scanned for prompt injection patterns before agent execution
+- Branch names are validated against `^[a-zA-Z0-9._/\-]+$`
+- Issue titles use `shlex.quote()` in shell commands; bodies go through `--body-file -` (stdin)
+
+**Diff security (two-tier):**
+- **Hard reject** — real secrets (AWS keys, private keys, API tokens) are blocked unconditionally
+- **Soft flag** — suspicious patterns (env var access, network calls) trigger an agent review; rejected if confirmed
+
+**Agent sandboxing:**
+- Agents run with a restricted tool allowlist (no `python -c`, no `gh`, no arbitrary bash)
+- Sensitive environment variables are stripped from agent subprocesses
+- `GLOBAL_RULES` in the system prompt enforce filesystem and network boundaries
+- Agents cannot read outside the worktree, access secrets, or make network requests
+
+## Issue labels
 
 | Label | Meaning |
-|---|---|
+|-------|---------|
 | `status:in-progress` | Agent is working on it |
 | `status:done` | Resolved and merged |
 | `status:retry` | Failed, will retry next tick |
 | `status:abandoned` | Failed 3+ times |
-| `autofix` | Auto-created fix issue for agent failures |
+| `needs-review` | Diff flagged by security scan |
+| `autofix` | Auto-created fix issue |
+| `agent-created` | Created by the planner (not human) |
 | `priority:high/medium/low` | Planner-assigned priority |
 
-## Versioning & Rollback
+## Resilience
 
-Every merged issue gets an auto-incrementing version tag:
+- **Error backoff** — consecutive failure tracking; throttles after 5 failures (every other tick), 10 failures (1 in 4)
+- **Self-healing** — creates actionable `autofix` issues from failures so agents fix their own problems
+- **Smoke tests** — auto-detects test runner (`pytest`, `npm test`, `make test`, `cargo test`, `go test`), reverts merge on failure
+- **Merge conflict retry** — re-solves from latest main (up to 3 attempts)
+- **Stale issue detection** — resets stuck `in-progress` issues after timeout
+- **Orphaned worktree cleanup** — removes temp worktrees left by crashed processes
+- **Daemon self-update** — pulls latest code before each tick
+
+## Deployment
 
 ```bash
-git tag -l          # list all versions
-git log --oneline   # see which issue each version resolved
-git reset --hard v3 # rollback to v3
-```
-
-## Server Deployment
-
-```bash
+# Quick: clone and run
 git clone https://github.com/ClamonTech/agent-system.git
-cd agent-system
+cd agent-system && pip install -r requirements.txt
+
+# Ubuntu server: full setup (installs git, gh, claude, cron)
 ./deploy.sh
-```
 
-The script installs all dependencies. Authenticate afterwards:
-
-```bash
+# Then authenticate
 gh auth login
-claude login
+claude auth login
 ```
 
-No Docker. No database. No framework.
+Runs on any machine with Python 3.9+. No Docker, no database, no framework.
+
+## License
+
+[MIT](LICENSE)
