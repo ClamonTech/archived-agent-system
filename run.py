@@ -218,6 +218,7 @@ def main():
     parser.add_argument("--agent-timeout", type=int, help="Max seconds per agent (default: config or 600)")
     parser.add_argument("--no-auto-merge", action="store_true", help="Create PRs instead of merging")
     parser.add_argument("--dry-run", action="store_true", help="Preview without running agents")
+    parser.add_argument("--webhook", action="store_true", help="Webhook-triggered run — skip backoff and state checks")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
@@ -257,12 +258,13 @@ def main():
     state = _load_state(args.repo)
     state.total_runs += 1
 
-    skip_reason = _should_skip(state)
-    if skip_reason:
-        logger.warning(f"⏸️  Skipping tick: {skip_reason}")
-        logger.warning(f"   Last error: {state.last_error or 'unknown'}")
-        _save_state(args.repo, state)
-        return
+    if not args.webhook:
+        skip_reason = _should_skip(state)
+        if skip_reason:
+            logger.warning(f"⏸️  Skipping tick: {skip_reason}")
+            logger.warning(f"   Last error: {state.last_error or 'unknown'}")
+            _save_state(args.repo, state)
+            return
 
     # Run with top-level error handling
     now = datetime.now().isoformat(timespec="seconds")
