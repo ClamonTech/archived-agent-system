@@ -27,9 +27,12 @@ logger = logging.getLogger(__name__)
 
 LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
-LABEL_FAILED = "status:needs-human"
+LABEL_RETRY = "status:retry"
+LABEL_ABANDONED = "status:abandoned"
 
-ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_FAILED}
+ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED}
+
+MAX_RETRIES = 3
 
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
@@ -43,7 +46,8 @@ def ensure_labels(repo: str):
     for name, color in {
         LABEL_IN_PROGRESS: "f0ad4e",
         LABEL_DONE: "0e8a16",
-        LABEL_FAILED: "e11d48",
+        LABEL_RETRY: "d93f0b",
+        LABEL_ABANDONED: "e11d48",
     }.items():
         if name not in existing_names:
             try:
@@ -254,7 +258,7 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
     if "NEEDS_INFO" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
-        gh.add_label(repo, number, LABEL_FAILED)
+        gh.add_label(repo, number, LABEL_ABANDONED)
         return
 
     if "NO_CODE:" in result_upper:
@@ -266,15 +270,9 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
     branch = _extract_branch(result) or _find_branch(number, repo_dir)
 
-    if not branch and "FAIL" in result_upper:
-        gh.comment(repo, number, f"## 🤖 Agent\n\nCould not resolve:\n\n{result}")
-        gh.add_label(repo, number, LABEL_FAILED)
-        return
-
     if not branch:
-        gh.comment(repo, number, f"## 🤖 Agent\n\nAgent ran but no branch was pushed.\n\n{result}")
-        gh.add_label(repo, number, LABEL_FAILED)
-        return
+        # No branch pushed — let process_issue handle retry
+        raise RuntimeError(f"Agent did not push a branch. Output: {result[-200:]}")
 
     if not auto_merge:
         _create_pr(repo, branch, number, title)
@@ -286,10 +284,8 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     try:
         version = _merge_and_tag(branch, number, repo_dir)
     except DiffTooLarge as e:
-        logger.warning(f"  [too large] #{number}: {e}")
-        gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Changes too large: {e}\n\nBranch `{branch}` available for review.")
-        gh.add_label(repo, number, LABEL_FAILED)
-        return
+        # Too large — raise so it retries (agent might make smaller changes next time)
+        raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except MergeConflict:
         logger.warning(f"  [conflict] #{number}: re-solving from latest main")
         try:
@@ -304,6 +300,15 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     logger.info(f"  [solved] #{number} → {version}")
 
 
+def _count_failures(repo: str, number: int) -> int:
+    """Count how many times an agent has failed on this issue (by counting ❌ comments)."""
+    try:
+        full = gh.get_issue(repo, number)
+        return sum(1 for c in full.get("comments", []) if "❌ Failed" in c.get("body", ""))
+    except RuntimeError:
+        return 0
+
+
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
                    agent_timeout: int = 600):
@@ -314,12 +319,19 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     try:
         _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout)
     except Exception as e:
-        logger.error(f"  [error] #{number}: {e}")
+        failures = _count_failures(repo, number) + 1
+        logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
         try:
-            gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Failed: {e}")
+            gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{MAX_RETRIES}): {e}")
         except Exception:
             pass
-        gh.add_label(repo, number, LABEL_FAILED)
+
+        if failures >= MAX_RETRIES:
+            gh.add_label(repo, number, LABEL_ABANDONED)
+            logger.warning(f"  [abandoned] #{number} after {MAX_RETRIES} failures")
+        else:
+            gh.add_label(repo, number, LABEL_RETRY)
+            logger.info(f"  [retry queued] #{number}")
     finally:
         gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
@@ -465,6 +477,12 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     # Unstick issues that got abandoned mid-work
     _unstick_stale_issues(repo, stale_timeout)
+
+    # Reset retry labels so failed issues get picked up again
+    all_issues = gh.list_open_issues(repo)
+    for issue in all_issues:
+        if LABEL_RETRY in get_label_names(issue):
+            gh.remove_label(repo, issue["number"], LABEL_RETRY)
 
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
