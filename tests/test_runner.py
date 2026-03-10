@@ -476,6 +476,40 @@ def test_write_run_summary_called_when_no_issues_processed(tmp_path):
     assert summary_calls[0]["outcomes"] == []
 
 
+# ── _write_run_summary content ────────────────────────────────────────────────
+
+def test_write_run_summary_no_outcomes_shows_section():
+    """Planning-only runs should include the '## ℹ️ No issues processed' section."""
+    from datetime import datetime, timezone
+    from src.runner import _write_run_summary
+
+    started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    result = _write_run_summary("org/repo", started_at, 10.0, [], [])
+    try:
+        content = result.read_text()
+        assert "## ℹ️ No issues processed" in content
+        assert "## ✅ Solved" not in content
+        assert "## ❌ Failed" not in content
+    finally:
+        result.unlink(missing_ok=True)
+
+
+def test_write_run_summary_with_outcomes_no_no_issues_section():
+    """Runs with outcomes should NOT show the no-issues-processed section."""
+    from datetime import datetime, timezone
+    from src.runner import _write_run_summary
+
+    started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    outcomes = [{"number": 1, "title": "Fix bug", "outcome": "solved"}]
+    result = _write_run_summary("org/repo", started_at, 10.0, outcomes, [])
+    try:
+        content = result.read_text()
+        assert "## ℹ️ No issues processed" not in content
+        assert "## ✅ Solved" in content
+    finally:
+        result.unlink(missing_ok=True)
+
+
 # ── _prune_stale_remote_branches ─────────────────────────────────────────────
 
 def test_prune_stale_remote_branches_deletes_merged():
