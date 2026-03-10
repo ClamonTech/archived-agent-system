@@ -4,23 +4,57 @@ Uses 'gh' CLI (must be authenticated via 'gh auth login').
 """
 
 import json
+import re
 import subprocess
 import time
 from typing import Optional
 
-_TRANSIENT_ERRORS = ("rate limit", "timeout", "connection")
+# Patterns that indicate a transient (retryable) error in stderr text.
+# Covers hyphenated variants, common network errors, and HTTP 5xx codes.
+_TRANSIENT_PATTERNS = (
+    "rate limit",
+    "rate-limit",
+    "timed out",
+    "timeout",
+    "could not resolve",
+    "connection refused",
+    "connection reset",
+    "503",
+    "502",
+    "500",
+)
+
+# Patterns that are explicitly permanent despite containing "connection".
+_PERMANENT_PATTERNS = (
+    "no connection configured",
+)
 
 
-def _is_transient(stderr: str) -> bool:
+def _is_transient(stderr: str, returncode: int = 0) -> bool:
     lower = stderr.lower()
-    return any(msg in lower for msg in _TRANSIENT_ERRORS)
+    if any(p in lower for p in _PERMANENT_PATTERNS):
+        return False
+    if any(p in lower for p in _TRANSIENT_PATTERNS):
+        return True
+    # Treat any non-zero exit that looks like an HTTP 5xx as transient.
+    if returncode != 0 and re.search(r"\b5\d{2}\b", stderr):
+        return True
+    return False
+
+
+def _parse_retry_after(stderr: str) -> Optional[int]:
+    """Return Retry-After seconds from stderr if GitHub included the header."""
+    m = re.search(r"retry-after[:\s]+(\d+)", stderr, re.IGNORECASE)
+    return int(m.group(1)) if m else None
 
 
 def gh(args: str, input_text: Optional[str] = None) -> str:
     """Run a gh CLI command and return stdout.
 
     Retries up to 3 times with exponential backoff (1s, 2s, 4s) on transient
-    errors (rate limit, timeout, connection). Permanent failures raise immediately.
+    errors (rate limit, timeout, HTTP 5xx, network errors). Respects the
+    Retry-After header for rate limit responses. Permanent failures raise
+    immediately.
     """
     delays = [1, 2, 4]
     for attempt, delay in enumerate(delays + [None]):
@@ -35,8 +69,9 @@ def gh(args: str, input_text: Optional[str] = None) -> str:
         if result.returncode == 0:
             return result.stdout.strip()
         stderr = result.stderr.strip()
-        if delay is not None and _is_transient(stderr):
-            time.sleep(delay)
+        if delay is not None and _is_transient(stderr, result.returncode):
+            wait = _parse_retry_after(stderr) or delay
+            time.sleep(wait)
             continue
         raise RuntimeError(f"gh {args} failed: {stderr}")
     # unreachable, but satisfy type checker
