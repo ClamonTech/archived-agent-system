@@ -248,13 +248,11 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
     return "\n".join(parts)
 
 
-def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
-                       model: str, agent_timeout: int = 600, _conflict_retries: int = 0,
-                       default_branch: str = "main"):
-    """Solve an issue, then merge or create PR."""
-    if _conflict_retries >= 3:
-        raise RuntimeError("Merge conflict persisted after 3 re-solves")
-
+def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
+                model: str, agent_timeout: int = 600,
+                default_branch: str = "main") -> tuple[str, str] | None:
+    """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
+    was pushed; handles no-code/needs-info/PR cases inline and returns None."""
     number = issue["number"]
     title = issue["title"]
 
@@ -265,14 +263,14 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if "NEEDS_INFO" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
         gh.add_label(repo, number, LABEL_ABANDONED)
-        return
+        return None
 
     if "NO_CODE:" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nCompleted (no code changes needed):\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
         gh.close_issue(repo, number)
         logger.info(f"  [no-code done] #{number}")
-        return
+        return None
 
     branch = _extract_branch(result) or _find_branch(number, repo_dir)
 
@@ -284,13 +282,24 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
         _create_pr(repo, branch, number, title, default_branch)
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
-        return
+        return None
 
-    # Auto-merge mode
+    # Caller will merge sequentially
+    return (branch, result)
+
+
+def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
+                 repo_dir: Path, model: str, agent_timeout: int,
+                 default_branch: str = "main", _conflict_retries: int = 0):
+    """Merge a solved branch into default_branch. Must be called from the main thread only."""
+    if _conflict_retries >= 3:
+        raise RuntimeError("Merge conflict persisted after 3 re-solves")
+
+    number = issue["number"]
+
     try:
         version = _merge_and_tag(branch, number, repo_dir, default_branch)
     except DiffTooLarge as e:
-        # Too large — raise so it retries (agent might make smaller changes next time)
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except MergeConflict:
         logger.warning(f"  [conflict] #{number}: re-solving from latest {default_branch}")
@@ -298,10 +307,14 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
             _git(f"push origin --delete {branch}", repo_dir)
         except RuntimeError:
             pass
-        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout,
-                                  _conflict_retries + 1, default_branch)
+        solved = _solve_only(repo, issue, repo_dir, True, model, agent_timeout, default_branch)
+        if solved:
+            new_branch, new_result = solved
+            _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
+                         default_branch, _conflict_retries + 1)
+        return
 
-    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
+    gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{agent_result}")
     gh.add_label(repo, number, LABEL_DONE)
     gh.close_issue(repo, number)
     logger.info(f"  [solved] #{number} → {version}")
@@ -318,14 +331,15 @@ def _count_failures(repo: str, number: int) -> int:
 
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
-                   agent_timeout: int = 600, default_branch: str = "main"):
+                   agent_timeout: int = 600, default_branch: str = "main") -> tuple[str, str] | None:
+    """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
+    and the agent pushed a branch; None otherwise. Merging is done by the caller."""
     number = issue["number"]
     logger.info(f"  [solving] #{number}: {issue['title']}")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
     try:
-        _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout,
-                          default_branch=default_branch)
+        return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout, default_branch)
     except Exception as e:
         failures = _count_failures(repo, number) + 1
         logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
@@ -340,6 +354,7 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         else:
             gh.add_label(repo, number, LABEL_RETRY)
             logger.info(f"  [retry queued] #{number}")
+        return None
     finally:
         gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
@@ -510,16 +525,40 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     if to_solve:
         logger.info(f"Processing {len(to_solve)} issues")
+        pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
                 pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch): i
                 for i in to_solve
             }
             for f in as_completed(futs):
+                issue = futs[f]
                 try:
-                    f.result()
+                    solved = f.result()
+                    if solved:
+                        branch, agent_result = solved
+                        pending_merges.append((issue, branch, agent_result))
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
+
+        # Merge sequentially in the main thread — avoids git working-tree races
+        for issue, branch, agent_result in pending_merges:
+            try:
+                _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch)
+            except Exception as e:
+                number = issue["number"]
+                failures = _count_failures(repo, number) + 1
+                logger.error(f"  [merge error] #{number}: {e}")
+                try:
+                    gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Merge failed: {e}")
+                except Exception:
+                    pass
+                if failures >= MAX_RETRIES:
+                    gh.add_label(repo, number, LABEL_ABANDONED)
+                    logger.warning(f"  [abandoned] #{number} after {MAX_RETRIES} failures")
+                else:
+                    gh.add_label(repo, number, LABEL_RETRY)
+                    logger.info(f"  [retry queued] #{number}")
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
