@@ -7,7 +7,7 @@ set -euo pipefail
 
 REPO="${1:?Usage: deploy.sh owner/repo}"
 INSTALL_DIR="/opt/agent-system"
-CRON_INTERVAL="30"  # minutes
+CRON_INTERVAL="2"  # minutes (file lock prevents overlapping runs)
 
 echo "=== Agent System Deployment ==="
 

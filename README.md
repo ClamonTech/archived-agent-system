@@ -7,7 +7,7 @@ Uses Claude Code CLI with your subscription — no API key needed.
 ## How It Works
 
 ```
-Cron fires (every 30 min)
+Cron fires (every 2 min)
   → Find open issues without a status label
   → For each issue (parallel):
       → Agent implements the fix in an isolated git worktree
@@ -64,7 +64,7 @@ python3 run.py ClamonTech/my-project --dry-run
 python3 run.py ClamonTech/my-project --max-parallel 3
 
 # Run on a schedule (cron)
-# */30 * * * * cd /path/to/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
+# */2 * * * * cd /path/to/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
 ```
 
 ## Issue Labels
