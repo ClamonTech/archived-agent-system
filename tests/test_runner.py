@@ -219,6 +219,19 @@ def test_plan_near_duplicate_above_threshold_not_created():
     assert created == []
 
 
+def test_plan_fuzzy_duplicate_at_65_threshold_not_created():
+    # "improve error handling" vs "better error handling" — ratio ~0.70, above 0.65 but below old 0.85
+    import difflib
+    s1 = "improve error handling"
+    s2 = "better error handling"
+    ratio = difflib.SequenceMatcher(None, s1, s2).ratio()
+    assert 0.65 <= ratio < 0.85, f"Precondition failed: ratio={ratio:.3f}"
+    open_issues = [_open_issue(1, "Improve error handling")]
+    proposed = [{"title": "Better error handling", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
+
+
 def test_plan_distinct_title_is_created():
     open_issues = [_open_issue(1, "Add logging to runner")]
     proposed = [{"title": "Implement retry backoff strategy", "body": "body", "priority": "medium"}]
@@ -236,6 +249,14 @@ def test_run_smoke_tests_timeout_returns_false(tmp_path):
 
 
 # ── plan_and_create_issues deduplication ──────────────────────────────────────
+
+
+def test_plan_fuzzy_duplicate_between_65_and_85_not_created():
+    # ratio ~0.756 — above new threshold (0.65) but below old (0.85)
+    open_issues = [_open_issue(1, "Add config validation")]
+    proposed = [{"title": "Config validation checks", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
 
 
 def test_plan_mixed_dedup_and_new():
