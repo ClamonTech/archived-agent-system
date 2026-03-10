@@ -174,7 +174,7 @@ def process_issue(repo: str, issue: dict):
         gh.add_label(repo, number, LABEL_FAILED)
 
 
-def run(repo: str, max_parallel: int = 3):
+def run(repo: str, max_parallel: int = 3, dry_run: bool = False):
     start = time.time()
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}) ===")
 
@@ -185,6 +185,13 @@ def run(repo: str, max_parallel: int = 3):
 
     if not to_solve:
         logger.info("No issues to process.")
+        logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
+        return
+
+    if dry_run:
+        print(f"[dry-run] Would process {len(to_solve)} issues:")
+        for issue in to_solve:
+            print(f"  #{issue['number']}: {issue['title']}")
         logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
         return
 
