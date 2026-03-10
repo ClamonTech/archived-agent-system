@@ -26,7 +26,14 @@ from pathlib import Path
 from src import gh, agents
 from src.agents import ClaudeQuotaError
 from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees
-from src.state import load_run_state, save_run_state
+from src.state import (
+    load_run_state, save_run_state,
+    ALL_STATUS_LABELS, LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED, LABEL_REVIEW,
+    CIRCUIT_BREAKER_WINDOW, CB_WARN_THRESHOLD, CB_THROTTLE_THRESHOLD, CB_PAUSE_THRESHOLD,
+    IDLE_TICKS_TO_COMPLETE, get_label_names,
+    _run_state_path, _load_run_state, _save_run_state,
+    _check_circuit_breaker, _is_project_complete, _get_lifetime_issues_created, _record_tick,
+)
 
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,117 +45,19 @@ logger = logging.getLogger(__name__)
 _active_issues: set[int] = set()
 _active_issues_lock = threading.Lock()
 
-LABEL_IN_PROGRESS = "status:in-progress"
-LABEL_DONE = "status:done"
-LABEL_RETRY = "status:retry"
-LABEL_ABANDONED = "status:abandoned"
 LABEL_AUTOFIX = "autofix"
 LABEL_AGENT = "agent-created"
-LABEL_REVIEW = "needs-review"
-
-ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED, LABEL_REVIEW}
 
 MAX_RETRIES = 3
 
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
 
-# Circuit breaker: tiered escalation (like OpenClaw's warn → critical → hard stop)
-CIRCUIT_BREAKER_WINDOW = 3
-CB_WARN_THRESHOLD = 0.3       # 30%: log warning
-CB_THROTTLE_THRESHOLD = 0.4   # 40%: reduce issues_per_tick to 1
-CB_PAUSE_THRESHOLD = 0.5      # 50%: skip solve phase entirely
-
-# Completion detection: stop creating issues after N consecutive empty plans
-IDLE_TICKS_TO_COMPLETE = 3
-
 # Stuck agent detection: patterns in log tail that indicate a loop
 _STUCK_PATTERNS = [
     r'(?i)(trying again|retrying|attempt \d+.*attempt \d+)',
     r'(?i)(same error|still failing|no progress)',
 ]
-
-
-# ── Run state (persisted across ticks) ────────────────────────────────────────
-
-def _run_state_path(repo: str) -> Path:
-    return _AGENT_ROOT / "logs" / repo.replace("/", "_") / "run_state.json"
-
-
-def _load_run_state(repo: str) -> dict:
-    return load_run_state(_run_state_path(repo))
-
-
-def _save_run_state(repo: str, state: dict):
-    save_run_state(_run_state_path(repo), state)
-
-
-def _check_circuit_breaker(repo: str) -> tuple[str | None, str]:
-    """Tiered circuit breaker. Returns (skip_reason_or_None, level).
-    level: "ok" | "warn" | "throttle" | "pause"."""
-    state = _load_run_state(repo)
-    recent = state.get("recent_ticks", [])[-CIRCUIT_BREAKER_WINDOW:]
-    if len(recent) < CIRCUIT_BREAKER_WINDOW:
-        return None, "ok"
-
-    total_issues = sum(t.get("total", 0) for t in recent)
-    total_failed = sum(t.get("failed", 0) for t in recent)
-    total_reverted = sum(t.get("reverted", 0) for t in recent)
-
-    if total_issues == 0:
-        return None, "ok"
-
-    failure_rate = (total_failed + total_reverted) / total_issues
-    detail = (f"{total_failed + total_reverted}/{total_issues} issues "
-              f"failed/reverted in last {CIRCUIT_BREAKER_WINDOW} ticks ({failure_rate:.0%})")
-
-    if failure_rate >= CB_PAUSE_THRESHOLD:
-        return f"circuit breaker PAUSE: {detail}", "pause"
-    if failure_rate >= CB_THROTTLE_THRESHOLD:
-        return f"circuit breaker THROTTLE: {detail}", "throttle"
-    if failure_rate >= CB_WARN_THRESHOLD:
-        return f"circuit breaker WARNING: {detail}", "warn"
-    return None, "ok"
-
-
-def _is_project_complete(repo: str) -> bool:
-    """Check if the planner has returned empty create for N consecutive ticks."""
-    state = _load_run_state(repo)
-    if state.get("consecutive_empty_plans", 0) < IDLE_TICKS_TO_COMPLETE:
-        return False
-    try:
-        issues = gh.list_open_issues(repo)
-        unsolved = [i for i in issues if not get_label_names(i) & ALL_STATUS_LABELS]
-        if unsolved:
-            return False
-    except Exception:
-        pass
-    return True
-
-
-def _get_lifetime_issues_created(repo: str) -> int:
-    state = _load_run_state(repo)
-    return state.get("lifetime_issues_created", 0)
-
-
-def _record_tick(repo: str, total: int, solved: int, failed: int,
-                 reverted: int, planned: int):
-    """Record tick outcome for circuit breaker and completion detection."""
-    state = _load_run_state(repo)
-
-    recent = state.get("recent_ticks", [])
-    recent.append({"total": total, "solved": solved, "failed": failed,
-                   "reverted": reverted, "ts": datetime.now(timezone.utc).isoformat()})
-    state["recent_ticks"] = recent[-10:]  # keep last 10
-
-    state["lifetime_issues_created"] = state.get("lifetime_issues_created", 0) + planned
-
-    if planned == 0 and total == 0:
-        state["consecutive_empty_plans"] = state.get("consecutive_empty_plans", 0) + 1
-    else:
-        state["consecutive_empty_plans"] = 0
-
-    _save_run_state(repo, state)
 
 
 def _detect_stuck_agent(log_path: Path) -> bool:
@@ -219,10 +128,6 @@ def ensure_labels(repo: str):
                 gh.gh(f'label create "{name}" --repo {repo} --color {color}')
             except RuntimeError:
                 pass
-
-
-def get_label_names(issue: dict) -> set:
-    return {l["name"] for l in issue.get("labels", [])}
 
 
 # ── Git operations on the TARGET repo clone ──────────────────────────────────
