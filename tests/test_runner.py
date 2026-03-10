@@ -13,6 +13,7 @@ from src.runner import (
     _check_health,
     _unstick_stale_issues,
     _prune_logs,
+    _prune_stale_remote_branches,
     plan_and_create_issues,
     DiffTooLarge,
     _AGENT_ROOT,
@@ -439,6 +440,70 @@ def test_solved_outcome_includes_version():
     assert captured_outcomes[0]["number"] == 8
     assert captured_outcomes[0]["outcome"] == "solved"
     assert captured_outcomes[0].get("version") == "v7"
+
+
+# ── _prune_stale_remote_branches ─────────────────────────────────────────────
+
+def test_prune_stale_remote_branches_deletes_merged():
+    from pathlib import Path
+
+    ls_remote_output = (
+        "abc123\trefs/heads/issue-10/fix-bug\n"
+        "def456\trefs/heads/issue-11/add-feature\n"
+    )
+    # Only issue-10/fix-bug appears in merged output
+    merged_output = "  origin/main\n  origin/issue-10/fix-bug\n"
+
+    git_calls = []
+
+    def fake_git(args, repo_dir):
+        git_calls.append(args)
+        if "ls-remote" in args:
+            return ls_remote_output
+        if "branch -r --merged" in args:
+            return merged_output
+        return ""
+
+    with patch("src.runner._git", side_effect=fake_git):
+        _prune_stale_remote_branches(Path("/fake"), "main")
+
+    delete_calls = [c for c in git_calls if "push origin --delete" in c]
+    assert len(delete_calls) == 1
+    assert "issue-10/fix-bug" in delete_calls[0]
+    # Unmerged branch must NOT be deleted
+    assert not any("issue-11/add-feature" in c for c in delete_calls)
+
+
+def test_prune_stale_remote_branches_no_remote_branches():
+    from pathlib import Path
+
+    with patch("src.runner._git", return_value="") as mock_git:
+        _prune_stale_remote_branches(Path("/fake"), "main")
+
+    # Only ls-remote should be called; no push --delete
+    for call in mock_git.call_args_list:
+        assert "push origin --delete" not in call[0][0]
+
+
+def test_prune_stale_remote_branches_skips_invalid_branch_names():
+    from pathlib import Path
+
+    ls_remote_output = "abc123\trefs/heads/issue-99/bad name!\n"
+
+    git_calls = []
+
+    def fake_git(args, repo_dir):
+        git_calls.append(args)
+        if "ls-remote" in args:
+            return ls_remote_output
+        if "branch -r --merged" in args:
+            return "  origin/issue-99/bad name!\n"
+        return ""
+
+    with patch("src.runner._git", side_effect=fake_git):
+        _prune_stale_remote_branches(Path("/fake"), "main")
+
+    assert not any("push origin --delete" in c for c in git_calls)
 
 
 def test_unstick_stale_issues_skips_active_issues():
