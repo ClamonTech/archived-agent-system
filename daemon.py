@@ -21,6 +21,19 @@ from datetime import datetime
 _stop_event = threading.Event()
 _current_proc: subprocess.Popen | None = None
 
+_FILES_TO_CHECK = [
+    "daemon.py", "run.py",
+    "src/runner.py", "src/agents.py", "src/claude.py", "src/gh.py",
+]
+
+
+def _check_syntax(files: list[str] = _FILES_TO_CHECK) -> tuple[bool, str]:
+    result = subprocess.run(
+        [sys.executable, "-m", "py_compile"] + files,
+        capture_output=True, text=True,
+    )
+    return result.returncode == 0, result.stderr
+
 
 def _handle_signal(sig, frame):
     print(f"\n⏹ Received signal {sig}, shutting down after current run...")
@@ -77,7 +90,15 @@ def main():
                 capture_output=True, text=True, timeout=30,
             )
             if "Already up to date" not in result.stdout:
-                print(f"[{now}] 🔄 Updated agent-system code")
+                ok, err = _check_syntax()
+                if ok:
+                    print(f"[{now}] 🔄 Updated agent-system code")
+                else:
+                    print(f"[{now}] ⚠️  Syntax error after pull, reverting: {err.strip()}")
+                    subprocess.run(
+                        ["git", "checkout", "HEAD", "--"] + _FILES_TO_CHECK,
+                        capture_output=True,
+                    )
         except Exception:
             pass
 
