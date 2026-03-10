@@ -464,13 +464,14 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     try:
         raw = agents.plan_next(context, model=model).strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
-        if raw.endswith("```"):
-            raw = raw[:-3]
-        new_issues = json.loads(raw.strip())
+        # Extract JSON array from response — model may wrap in fences or add text
+        json_match = re.search(r'\[.*\]', raw, re.DOTALL)
+        if not json_match:
+            logger.warning(f"Planning: no JSON array found in response: {raw[:200]}")
+            return
+        new_issues = json.loads(json_match.group())
     except (json.JSONDecodeError, RuntimeError) as e:
-        logger.error(f"Planning failed: {e}")
+        logger.error(f"Planning failed: {e} — raw output: {raw[:300] if 'raw' in dir() else 'no output'}")
         return
 
     if not new_issues:
