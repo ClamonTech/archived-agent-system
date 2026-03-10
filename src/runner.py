@@ -861,6 +861,17 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
     except Exception:
         pass
 
+    # Close any autofix issues that were created for this issue
+    try:
+        autofix_title = f"Fix: #{number} failed"
+        raw = gh.gh(f'issue list --repo {repo} --label {LABEL_AUTOFIX} --state open --json number,title --limit 50')
+        for af in json.loads(raw) if raw else []:
+            if af["title"].startswith(autofix_title):
+                gh.close_issue(repo, af["number"])
+                logger.info(f"  [autofix cleanup] closed #{af['number']} — original #{number} solved")
+    except Exception:
+        pass
+
     logger.info(f"  [solved] #{number} → {version}")
     return version
 
@@ -1524,6 +1535,12 @@ def _check_health(repo: str, run_outcomes: list[dict], handled_issues: set[int] 
         # Skip fix-of-fix: if the failing issue is itself an autofix, stop the chain
         if LABEL_AUTOFIX in o.get("labels", []):
             logger.info(f"  [autofix] skipping fix-of-fix for #{original_number}")
+            continue
+
+        # Skip if the issue still has retries left — autofix only after exhaustion
+        failures = _count_failures(repo, original_number)
+        if failures < MAX_RETRIES:
+            logger.info(f"  [autofix] skipping — #{original_number} has retries left ({failures}/{MAX_RETRIES})")
             continue
 
         # Skip if we already have an autofix for this

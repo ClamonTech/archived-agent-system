@@ -417,6 +417,7 @@ def test_check_health_creates_autofix_for_failed_outcome():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     with (
         patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner._count_failures", return_value=3),
         patch("src.runner.gh.create_issue", return_value=99) as mock_create,
     ):
         _check_health("org/repo", outcomes)
@@ -442,6 +443,18 @@ def test_check_health_skips_when_autofix_already_exists():
     existing_title = "Fix: #10 failed — Add feature X"
     with (
         patch("src.runner.gh.gh", return_value=f'[{{"title": "{existing_title}", "number": 99}}]'),
+        patch("src.runner._count_failures", return_value=3),
+        patch("src.runner.gh.create_issue") as mock_create,
+    ):
+        _check_health("org/repo", outcomes)
+    mock_create.assert_not_called()
+
+
+def test_check_health_skips_when_retries_left():
+    outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner._count_failures", return_value=1),
         patch("src.runner.gh.create_issue") as mock_create,
     ):
         _check_health("org/repo", outcomes)
