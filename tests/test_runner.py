@@ -794,3 +794,48 @@ def test_merge_issue_conflict_resolves_string_outcome_returns_none(string_outcom
                               Path("/fake"), "claude-opus-4-6", 600)
 
     assert result is None
+
+
+# ── PR mode label ─────────────────────────────────────────────────────────────
+
+def test_solve_only_pr_mode_applies_needs_review_label():
+    """In PR mode (auto_merge=False), _solve_only must apply needs-review, not status:done."""
+    from pathlib import Path
+    from src.runner import _solve_only, LABEL_REVIEW, LABEL_DONE
+
+    issue = {"number": 42, "title": "Add feature Z", "labels": []}
+    add_label_calls = []
+
+    with (
+        patch("src.runner._build_issue_prompt", return_value="prompt"),
+        patch("src.runner.agents.solve_issue", return_value="BRANCH: issue-42/add-feature-z"),
+        patch("src.runner._extract_branch", return_value="issue-42/add-feature-z"),
+        patch("src.runner._create_pr"),
+        patch("src.runner.gh.comment"),
+        patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
+        patch("src.runner._log_event"),
+    ):
+        result = _solve_only("org/repo", issue, Path("/fake"), auto_merge=False,
+                             model="claude-opus-4-6")
+
+    assert result == "pr-created"
+    assert LABEL_REVIEW in add_label_calls
+    assert LABEL_DONE not in add_label_calls
+
+
+def test_write_run_summary_pr_created_shown_in_awaiting_review():
+    """pr-created outcomes must appear under '## 👀 Awaiting review', not '## ⏭ Other'."""
+    from datetime import datetime, timezone
+    from src.runner import _write_run_summary
+
+    started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    outcomes = [{"number": 42, "title": "Add feature Z", "outcome": "pr-created"}]
+    result = _write_run_summary("org/repo", started_at, 10.0, outcomes, [])
+    try:
+        content = result.read_text()
+        assert "## 👀 Awaiting review" in content
+        assert "## ⏭ Other" not in content
+        assert "#42: Add feature Z" in content
+        assert "## ✅ Solved" not in content
+    finally:
+        result.unlink(missing_ok=True)

@@ -473,7 +473,7 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if not auto_merge:
         _create_pr(repo, branch, number, title, default_branch)
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
-        gh.add_label(repo, number, LABEL_DONE)
+        gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"
 
     # Caller will merge sequentially
@@ -752,7 +752,8 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     solved = [o for o in outcomes if o["outcome"] == "solved"]
     failed = [o for o in outcomes if o["outcome"] == "failed"]
     no_code = [o for o in outcomes if o["outcome"] == "no-code"]
-    skipped = [o for o in outcomes if o["outcome"] not in ("solved", "failed", "no-code")]
+    pr_created = [o for o in outcomes if o["outcome"] == "pr-created"]
+    skipped = [o for o in outcomes if o["outcome"] not in ("solved", "failed", "no-code", "pr-created")]
 
     lines = [
         f"# Run Summary: {repo}",
@@ -776,6 +777,12 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     if no_code:
         lines += ["## 📝 No-code completed", ""]
         for o in no_code:
+            lines.append(f"- #{o['number']}: {o['title']}")
+        lines.append("")
+
+    if pr_created:
+        lines += ["## 👀 Awaiting review", ""]
+        for o in pr_created:
             lines.append(f"- #{o['number']}: {o['title']}")
         lines.append("")
 
