@@ -257,12 +257,23 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
 
     _git(f"push origin {default_branch}", repo_dir)
 
+    # Compute and push a version tag
+    version = "v1"
+    try:
+        tags = _git("tag --list 'v[0-9]*' --sort=version:refname", repo_dir)
+        nums = [int(t.strip().lstrip("v")) for t in tags.splitlines() if t.strip() and t.strip().lstrip("v").isdigit()]
+        version = f"v{max(nums) + 1}" if nums else "v1"
+        _git(f"tag {version}", repo_dir)
+        _git(f"push origin {version}", repo_dir)
+    except Exception:
+        pass
+
     try:
         _git(f"push origin --delete {branch}", repo_dir)
     except RuntimeError:
         pass
 
-    return branch
+    return version
 
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main"):
@@ -401,15 +412,16 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
 def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  repo_dir: Path, model: str, agent_timeout: int,
-                 default_branch: str = "main", _conflict_retries: int = 0):
-    """Merge a solved branch into default_branch. Must be called from the main thread only."""
+                 default_branch: str = "main", _conflict_retries: int = 0) -> str | None:
+    """Merge a solved branch into default_branch. Must be called from the main thread only.
+    Returns the version tag string (e.g. 'v12') on success, or None."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
 
     number = issue["number"]
 
     try:
-        _merge_branch(branch, number, repo_dir, default_branch)
+        version = _merge_branch(branch, number, repo_dir, default_branch)
     except DiffTooLarge as e:
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except MergeConflict:
@@ -421,15 +433,16 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         solved = _solve_only(repo, issue, repo_dir, True, model, agent_timeout, default_branch)
         if solved:
             new_branch, new_result = solved
-            _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
+            return _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
                          default_branch, _conflict_retries + 1)
-        return
+        return None
 
-    _log_event(repo, "issue_merged", {"number": number, "branch": branch})
+    _log_event(repo, "issue_merged", {"number": number, "branch": branch, "version": version})
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged.\n\n{agent_result}")
     gh.add_label(repo, number, LABEL_DONE)
     gh.close_issue(repo, number)
-    logger.info(f"  [solved] #{number}")
+    logger.info(f"  [solved] #{number} → {version}")
+    return version
 
 
 def _count_failures(repo: str, number: int) -> int:
@@ -677,7 +690,8 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     if solved:
         lines += ["## ✅ Solved", ""]
         for o in solved:
-            lines.append(f"- #{o['number']}: {o['title']}")
+            version_str = f" → `{o['version']}`" if o.get("version") else ""
+            lines.append(f"- #{o['number']}: {o['title']}{version_str}")
         lines.append("")
 
     if no_code:
@@ -918,9 +932,11 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
             try:
-                _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch)
-                # Extract version from agent_result comment (best effort)
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "solved"})
+                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch)
+                outcome: dict = {"number": issue["number"], "title": issue["title"], "outcome": "solved"}
+                if version:
+                    outcome["version"] = version
+                run_outcomes.append(outcome)
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
