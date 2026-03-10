@@ -131,7 +131,14 @@ def _check_circuit_breaker(repo: str) -> tuple[str | None, str]:
     detail = (f"{total_failed + total_reverted}/{total_issues} issues "
               f"failed/reverted in last {CIRCUIT_BREAKER_WINDOW} ticks ({failure_rate:.0%})")
 
+    last_level = state.get("last_breaker_level", "ok")
+
     if failure_rate >= CB_PAUSE_THRESHOLD:
+        # Auto-decay: if already paused last tick, downgrade to throttle
+        # so the system always gets at least 1 attempt per tick
+        if last_level == "pause":
+            logger.warning(f"Circuit breaker auto-decay: was paused, downgrading to throttle")
+            return f"circuit breaker THROTTLE (decayed from pause): {detail}", "throttle"
         return f"circuit breaker PAUSE: {detail}", "pause"
     if failure_rate >= CB_THROTTLE_THRESHOLD:
         return f"circuit breaker THROTTLE: {detail}", "throttle"
