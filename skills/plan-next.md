@@ -33,8 +33,8 @@ Output a JSON object with two keys:
 ## Close rules
 
 - **Agent-created issues** (have `agent-created` label): close freely if done, outdated, or duplicate
-- **Human issues** (no `agent-created` label): ONLY close if the feature is **done/implemented/built** — include "done" or "implemented" in the reason. Never close human issues for being vague, low priority, or outdated
-- Do NOT close vague issues — skip them
+- **Human issues** (no `agent-created` label): only close if the work is **verifiably complete** — you can confirm the feature exists in the file tree. Never close human issues for being vague or low priority
+- Do NOT close vague issues — skip them, let the agent try
 
 ## Create rules
 
