@@ -24,6 +24,8 @@ from pathlib import Path
 from src import gh, agents
 from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees
 
+_AGENT_ROOT = Path(__file__).resolve().parent.parent
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,29 @@ MAX_RETRIES = 3
 
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
+
+
+# ── Agent logging helpers ─────────────────────────────────────────────────────
+
+def _read_log_tail(log_path: Path, n: int = 30) -> str:
+    """Return the last n lines of a log file, or empty string if unavailable."""
+    try:
+        lines = log_path.read_text().splitlines()
+        return "\n".join(lines[-n:]) if lines else ""
+    except Exception:
+        return ""
+
+
+def _log_event(repo: str, event_type: str, data: dict):
+    """Append a JSON-lines structured event to logs/{repo_slug}/events.jsonl."""
+    try:
+        log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event_type, **data}
+        with open(log_dir / "events.jsonl", "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
 
 
 # ── Labels ───────────────────────────────────────────────────────────────────
@@ -293,14 +318,17 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
 
 def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 model: str, agent_timeout: int = 600,
-                default_branch: str = "main") -> tuple[str, str] | None:
+                default_branch: str = "main",
+                log_path: Path | None = None) -> tuple[str, str] | None:
     """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
     was pushed; handles no-code/needs-info/PR cases inline and returns None."""
     number = issue["number"]
     title = issue["title"]
 
+    _log_event(repo, "agent_started", {"number": number, "title": title})
     prompt = _build_issue_prompt(repo, issue, repo_dir)
-    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model, timeout=agent_timeout)
+    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
+                                timeout=agent_timeout, log_path=log_path)
     result_upper = result.upper()
 
     if "NEEDS_INFO" in result_upper:
@@ -320,6 +348,8 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if not branch:
         # No branch pushed — let process_issue handle retry
         raise RuntimeError(f"Agent did not push a branch. Output: {result[-200:]}")
+
+    _log_event(repo, "branch_pushed", {"number": number, "branch": branch})
 
     if not auto_merge:
         _create_pr(repo, branch, number, title, default_branch)
@@ -357,6 +387,7 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                          default_branch, _conflict_retries + 1)
         return
 
+    _log_event(repo, "issue_merged", {"number": number, "version": version})
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{agent_result}")
     gh.add_label(repo, number, LABEL_DONE)
     gh.close_issue(repo, number)
@@ -378,19 +409,31 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
     and the agent pushed a branch; None otherwise. Merging is done by the caller."""
     number = issue["number"]
-    logger.info(f"  [solving] #{number}: {issue['title']}")
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
+    log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_") / str(number)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"{ts}.log"
+
+    logger.info(f"  [solving] #{number}: {issue['title']} (log: {log_path})")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
+    _log_event(repo, "issue_picked_up", {"number": number, "title": issue["title"]})
 
     with _active_issues_lock:
         _active_issues.add(number)
 
     try:
-        return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout, default_branch)
+        return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout,
+                           default_branch, log_path=log_path)
     except Exception as e:
         failures = _count_failures(repo, number) + 1
         logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
+        _log_event(repo, "issue_failed", {"number": number, "attempt": failures, "reason": str(e)})
+        tail = _read_log_tail(log_path)
+        comment = f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{MAX_RETRIES}): {e}"
+        if tail:
+            comment += f"\n\n**Agent output tail:**\n```\n{tail}\n```"
         try:
-            gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{MAX_RETRIES}): {e}")
+            gh.comment(repo, number, comment)
         except Exception:
             pass
 
@@ -665,6 +708,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     planned_issues: list[dict] = []
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
+    _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge})
 
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)
@@ -773,4 +817,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if not dry_run:
         _check_health(repo, run_outcomes)
 
+    _log_event(repo, "run_finished", {"duration_s": round(duration_s, 1),
+                                      "solved": len([o for o in run_outcomes if o["outcome"] == "solved"]),
+                                      "failed": len([o for o in run_outcomes if o["outcome"] == "failed"])})
     logger.info(f"=== Run complete in {duration_s:.1f}s ===")

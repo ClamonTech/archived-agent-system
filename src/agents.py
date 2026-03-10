@@ -5,6 +5,8 @@ Agent definitions:
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from src.claude import agent, ask
 
 AGENT_TOOLS = [
@@ -16,7 +18,8 @@ AGENT_TOOLS = [
 
 
 def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
-                model: str = "sonnet", timeout: int = 600) -> str:
+                model: str = "sonnet", timeout: int = 600,
+                log_path: Path | None = None) -> str:
     """Single agent: implement, test, push branch in the TARGET repo."""
     if create_pr:
         issue_context += "\n\nCREATE_PR: Yes — create a pull request targeting main."
@@ -27,6 +30,7 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
         timeout=timeout,
         model=model,
         repo=repo,
+        log_path=log_path,
     )
 
 

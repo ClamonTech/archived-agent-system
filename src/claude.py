@@ -259,7 +259,7 @@ def agent(
     disallowed_tools: list[str] | None = None,
     cwd: str | None = None, timeout: int = 600,
     max_budget_usd: float | None = None, model: str | None = None,
-    repo: str | None = None,
+    repo: str | None = None, log_path: Path | None = None,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
@@ -295,11 +295,13 @@ def agent(
         worktree_path = create_worktree(repo_dir, get_default_branch(repo_dir))
         effective_cwd = worktree_path
 
+    stdout_captured = ""
     try:
         result = subprocess.run(
             cmd, input=full_prompt, capture_output=True, text=True,
             timeout=timeout, cwd=effective_cwd, env=_base_env(),
         )
+        stdout_captured = result.stdout
     except FileNotFoundError:
         raise RuntimeError("Claude CLI not found.") from None
     except subprocess.TimeoutExpired:
@@ -307,6 +309,12 @@ def agent(
     finally:
         if worktree_path and repo_dir:
             cleanup_worktree(repo_dir, worktree_path)
+        if log_path is not None:
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(stdout_captured)
+            except Exception:
+                pass
 
     if result.returncode != 0:
         raise RuntimeError(f"Claude agent failed (exit {result.returncode}): {result.stderr.strip()}")
