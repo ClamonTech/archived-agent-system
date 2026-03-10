@@ -471,6 +471,8 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         version = _merge_branch(branch, number, repo_dir, default_branch)
     except DiffTooLarge as e:
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
+    except DiffSuspicious:
+        raise  # propagate as-is — caller must abandon immediately, no retry
     except MergeConflict:
         logger.warning(f"  [conflict] #{number}: re-solving from latest {default_branch}")
         try:
@@ -993,6 +995,15 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 if version:
                     outcome["version"] = version
                 run_outcomes.append(outcome)
+            except DiffSuspicious as e:
+                number = issue["number"]
+                logger.warning(f"  [suspicious diff abandoned] #{number}: {e}")
+                try:
+                    gh.comment(repo, number, f"## 🤖 Agent\n\n🚫 Abandoned: suspicious content detected in diff — {e}")
+                except Exception:
+                    pass
+                gh.add_label(repo, number, LABEL_ABANDONED)
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
