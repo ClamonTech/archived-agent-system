@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import json
 import logging
 import os
 import subprocess
@@ -26,6 +25,7 @@ import yaml
 
 from src.gh import check_dependencies
 from src.runner import run
+from src.state import RepoState, load_repo_state, save_repo_state
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
 STATE_DIR = os.path.join(os.path.dirname(__file__), "logs")
@@ -88,37 +88,29 @@ def load_config(path: str = CONFIG_PATH) -> dict:
     return validate_config(raw)
 
 
-def _state_file(repo: str) -> str:
-    """Per-repo state file tracking consecutive failures."""
+def _state_file(repo: str) -> Path:
     safe_name = repo.replace("/", "_")
-    return os.path.join(STATE_DIR, f".state_{safe_name}.json")
+    return Path(STATE_DIR) / f".state_{safe_name}.json"
 
 
-def _load_state(repo: str) -> dict:
-    path = _state_file(repo)
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {"consecutive_failures": 0, "last_error": "", "last_success": "", "total_runs": 0, "total_failures": 0}
+def _load_state(repo: str) -> RepoState:
+    return load_repo_state(_state_file(repo))
 
 
-def _save_state(repo: str, state: dict):
-    path = _state_file(repo)
-    with open(path, "w") as f:
-        json.dump(state, f, indent=2)
+def _save_state(repo: str, state: RepoState):
+    save_repo_state(_state_file(repo), state)
 
 
-def _should_skip(state: dict) -> str | None:
+def _should_skip(state: RepoState) -> str | None:
     """Back off on consecutive failures. Returns skip reason or None."""
-    fails = state.get("consecutive_failures", 0)
+    fails = state.consecutive_failures
     if fails >= 10:
         # 10+ consecutive failures — skip 3 out of 4 ticks
-        if state.get("total_runs", 0) % 4 != 0:
+        if state.total_runs % 4 != 0:
             return f"backing off after {fails} consecutive failures (running 1 in 4 ticks)"
     elif fails >= 5:
         # 5-9 consecutive failures — skip every other tick
-        if state.get("total_runs", 0) % 2 != 0:
+        if state.total_runs % 2 != 0:
             return f"backing off after {fails} consecutive failures (running 1 in 2 ticks)"
     return None
 
@@ -245,12 +237,12 @@ def main():
 
     # Load state and check backoff
     state = _load_state(args.repo)
-    state["total_runs"] = state.get("total_runs", 0) + 1
+    state.total_runs += 1
 
     skip_reason = _should_skip(state)
     if skip_reason:
         logger.warning(f"⏸️  Skipping tick: {skip_reason}")
-        logger.warning(f"   Last error: {state.get('last_error', 'unknown')}")
+        logger.warning(f"   Last error: {state.last_error or 'unknown'}")
         _save_state(args.repo, state)
         return
 
@@ -272,18 +264,17 @@ def main():
         )
 
         # Success — reset failure counter
-        state["consecutive_failures"] = 0
-        state["last_success"] = now
-        state["total_failures"] = state.get("total_failures", 0)
+        state.consecutive_failures = 0
+        state.last_success = now
         _save_state(args.repo, state)
 
     except Exception as e:
-        state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
-        state["total_failures"] = state.get("total_failures", 0) + 1
-        state["last_error"] = f"{now}: {type(e).__name__}: {str(e)[:200]}"
+        state.consecutive_failures += 1
+        state.total_failures += 1
+        state.last_error = f"{now}: {type(e).__name__}: {str(e)[:200]}"
         _save_state(args.repo, state)
 
-        fails = state["consecutive_failures"]
+        fails = state.consecutive_failures
         logger.error(f"💥 Run failed ({fails} consecutive): {e}")
         logger.error(traceback.format_exc())
 

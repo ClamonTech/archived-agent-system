@@ -5,6 +5,7 @@ import fcntl
 from unittest.mock import MagicMock, patch
 
 from run import _acquire_run_lock
+from src.state import RepoState
 
 
 def test_acquire_run_lock_succeeds(tmp_path, monkeypatch):
@@ -79,7 +80,7 @@ def test_agent_timeout_cli_override(tmp_path):
         patch("sys.argv", ["run.py", "owner/repo", "--agent-timeout", "900"]),
         patch("run.load_config", side_effect=FileNotFoundError),
         patch("run._acquire_run_lock", return_value=MagicMock()),
-        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._load_state", return_value=RepoState(consecutive_failures=0, total_runs=0, total_failures=0)),
         patch("run._save_state"),
         patch("run.check_dependencies"),
         patch("run.run", side_effect=fake_run),
@@ -101,7 +102,7 @@ def test_agent_timeout_falls_back_to_config(tmp_path):
         patch("sys.argv", ["run.py", "owner/repo"]),
         patch("run.load_config", return_value={"repos": [{"repo": "owner/repo", "agent_timeout": 1200}]}),
         patch("run._acquire_run_lock", return_value=MagicMock()),
-        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._load_state", return_value=RepoState(consecutive_failures=0, total_runs=0, total_failures=0)),
         patch("run._save_state"),
         patch("run.check_dependencies"),
         patch("run.run", side_effect=fake_run),
@@ -123,7 +124,7 @@ def test_agent_timeout_default_600(tmp_path):
         patch("sys.argv", ["run.py", "owner/repo"]),
         patch("run.load_config", side_effect=FileNotFoundError),
         patch("run._acquire_run_lock", return_value=MagicMock()),
-        patch("run._load_state", return_value={"consecutive_failures": 0, "total_runs": 0, "total_failures": 0}),
+        patch("run._load_state", return_value=RepoState(consecutive_failures=0, total_runs=0, total_failures=0)),
         patch("run._save_state"),
         patch("run.check_dependencies"),
         patch("run.run", side_effect=fake_run),

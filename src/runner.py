@@ -26,6 +26,7 @@ from pathlib import Path
 from src import gh, agents
 from src.agents import ClaudeQuotaError
 from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees
+from src.state import load_run_state, save_run_state
 
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -75,16 +76,11 @@ def _run_state_path(repo: str) -> Path:
 
 
 def _load_run_state(repo: str) -> dict:
-    try:
-        return json.loads(_run_state_path(repo).read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    return load_run_state(_run_state_path(repo))
 
 
 def _save_run_state(repo: str, state: dict):
-    path = _run_state_path(repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2))
+    save_run_state(_run_state_path(repo), state)
 
 
 def _check_circuit_breaker(repo: str) -> tuple[str | None, str]:
