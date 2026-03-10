@@ -11,6 +11,7 @@ Each cron tick:
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import logging
 import re
@@ -530,6 +531,8 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         logger.info(f"Planning: planner suggested {len(new_issues)} issues but at capacity ({open_count}/{max_open_issues}), skipping creation.")
         return
 
+    existing_titles = [i["title"] for i in all_issues]
+
     created = 0
     skipped = 0
     for issue_data in new_issues[:slots]:
@@ -538,6 +541,23 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         priority = issue_data.get("priority", "medium")
         if not title:
             continue
+
+        # Dedup: skip if exact match (case-insensitive) or high similarity ratio
+        title_lower = title.lower()
+        duplicate = False
+        for existing in existing_titles:
+            if existing.lower() == title_lower:
+                duplicate = True
+                break
+            ratio = difflib.SequenceMatcher(None, title_lower, existing.lower()).ratio()
+            if ratio > 0.85:
+                duplicate = True
+                break
+        if duplicate:
+            logger.debug(f'[plan skip] duplicate title: "{title}"')
+            skipped += 1
+            continue
+
         try:
             num = gh.create_issue(repo, title, body, labels=[f"priority:{priority}"])
             logger.info(f"  [planned] #{num}: {title}")
