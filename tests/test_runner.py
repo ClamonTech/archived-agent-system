@@ -405,6 +405,42 @@ def test_prune_logs_ignores_missing_dirs(tmp_path, monkeypatch):
     _prune_logs("org/repo")
 
 
+def test_solved_outcome_includes_version():
+    """When _merge_issue returns a version, run() must include it in the outcome dict."""
+    from pathlib import Path
+    from src.runner import run
+
+    issue = {"number": 8, "title": "Add feature Y", "labels": []}
+    captured_outcomes = []
+
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+        captured_outcomes.extend(outcomes)
+
+    with (
+        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+        patch("src.runner._clean_git_locks"),
+        patch("src.runner.cleanup_orphaned_worktrees"),
+        patch("src.runner.get_default_branch", return_value="main"),
+        patch("src.runner.ensure_labels"),
+        patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.remove_label"),
+        patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y")),
+        patch("src.runner._merge_issue", return_value="v7"),
+        patch("src.runner.plan_and_create_issues"),
+        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+        patch("src.runner._check_health"),
+        patch("src.runner._git"),
+        patch("src.runner._log_event"),
+    ):
+        run("org/repo", issues_per_tick=1)
+
+    assert len(captured_outcomes) == 1
+    assert captured_outcomes[0]["number"] == 8
+    assert captured_outcomes[0]["outcome"] == "solved"
+    assert captured_outcomes[0].get("version") == "v7"
+
+
 def test_unstick_stale_issues_skips_active_issues():
     from datetime import datetime, timezone, timedelta
     old_time = (datetime.now(timezone.utc) - timedelta(seconds=1800)).isoformat()
