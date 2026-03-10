@@ -85,6 +85,34 @@ def test_main_loop_reverts_on_syntax_error(tmp_path):
     daemon_mod._stop_event.clear()
 
 
+def test_daemon_forwards_agent_timeout(tmp_path):
+    daemon_mod._stop_event.clear()
+
+    captured_cmds = []
+
+    def fake_popen(cmd):
+        captured_cmds.append(cmd)
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        daemon_mod._stop_event.set()
+        return proc
+
+    with (
+        patch("sys.argv", ["daemon.py", "--interval", "1", "--agent-timeout", "900"]),
+        patch("daemon.subprocess.run", return_value=MagicMock(stdout="Already up to date")),
+        patch("daemon.subprocess.Popen", side_effect=fake_popen),
+        patch("daemon.signal.signal"),
+        patch("daemon.check_dependencies"),
+    ):
+        daemon_mod.main()
+
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--agent-timeout" in cmd
+    assert cmd[cmd.index("--agent-timeout") + 1] == "900"
+    daemon_mod._stop_event.clear()
+
+
 def test_main_loop_exits_on_stop_event(tmp_path):
     daemon_mod._stop_event.clear()
 
