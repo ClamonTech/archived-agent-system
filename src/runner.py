@@ -114,17 +114,17 @@ def _check_diff_size(branch: str, repo_dir: Path):
 
 def _run_smoke_tests(repo_dir: Path) -> bool:
     """Run tests on main after merge. Returns True if passed (or no tests exist)."""
-    # Detect test runner
-    for cmd, check_file in [
-        ("python3 -m pytest --tb=short -q", "pytest.ini"),
-        ("python3 -m pytest --tb=short -q", "tests"),
-        ("npm test", "package.json"),
-        ("make test", "Makefile"),
-        ("cargo test", "Cargo.toml"),
-        ("go test ./...", "go.mod"),
-    ]:
-        check_path = repo_dir / check_file
-        if check_path.exists():
+    runners = [
+        ("python3 -m pytest --tb=short -q", ["pytest.ini", "tests"]),
+        ("npm test", ["package.json"]),
+        ("make test", ["Makefile"]),
+        ("cargo test", ["Cargo.toml"]),
+        ("go test ./...", ["go.mod"]),
+    ]
+    ran_any = False
+    for cmd, check_files in runners:
+        if any((repo_dir / f).exists() for f in check_files):
+            ran_any = True
             logger.info(f"  [smoke test] running: {cmd}")
             result = subprocess.run(
                 cmd, shell=True, cwd=str(repo_dir),
@@ -134,9 +134,9 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
                 logger.error(f"  [smoke test FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
                 return False
             logger.info(f"  [smoke test passed]")
-            return True
 
-    logger.info(f"  [smoke test] no test runner found, skipping")
+    if not ran_any:
+        logger.info(f"  [smoke test] no test runner found, skipping")
     return True
 
 
