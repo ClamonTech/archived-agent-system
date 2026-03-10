@@ -83,9 +83,45 @@ class MergeConflict(Exception):
     pass
 
 
+class DiffTooLarge(Exception):
+    pass
+
+
+MAX_CHANGED_FILES = 20
+MAX_CHANGED_LINES = 2000
+
+
+def _check_diff_size(branch: str):
+    """Reject branches with suspiciously large diffs."""
+    _git("fetch origin")
+
+    # Count changed files
+    files = _git(f"diff --name-only origin/main...origin/{branch}")
+    file_count = len(files.strip().splitlines()) if files.strip() else 0
+
+    # Count changed lines
+    stat = _git(f"diff --shortstat origin/main...origin/{branch}")
+    # stat looks like: "5 files changed, 120 insertions(+), 30 deletions(-)"
+    lines_changed = 0
+    for part in stat.split(","):
+        part = part.strip()
+        if "insertion" in part or "deletion" in part:
+            lines_changed += int(part.split()[0])
+
+    if file_count > MAX_CHANGED_FILES:
+        raise DiffTooLarge(
+            f"Branch {branch} touches {file_count} files (max {MAX_CHANGED_FILES})")
+    if lines_changed > MAX_CHANGED_LINES:
+        raise DiffTooLarge(
+            f"Branch {branch} changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
+
+    logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
+
+
 def _merge_and_tag(branch: str, issue_number: int) -> str:
     """Merge a branch into main, tag it, push. Never force-pushes."""
-    _git("fetch origin")
+    _check_diff_size(branch)
+
     _git("checkout main")
     _git("pull origin main")
 
@@ -186,6 +222,11 @@ def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
     # Auto-merge mode
     try:
         version = _merge_and_tag(branch, number)
+    except DiffTooLarge as e:
+        logger.warning(f"  [too large] #{number}: {e}")
+        gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Changes too large to auto-merge: {e}\n\nBranch `{branch}` is available for manual review.")
+        gh.add_label(repo, number, LABEL_FAILED)
+        return
     except MergeConflict:
         logger.warning(f"  [conflict] #{number}: re-solving from latest main")
         try:

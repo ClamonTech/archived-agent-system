@@ -23,7 +23,10 @@ On your LAST line, output exactly one of:
 
 - Make real code changes — do not just describe what to do
 - Follow existing code style and conventions
-- Keep changes minimal and focused on the issue
+- **Keep changes minimal and surgical** — only touch what the issue requires
+- Never refactor, rewrite, or "improve" code that isn't directly related to the issue
+- Never delete or replace existing functionality unless the issue explicitly asks for it
+- If adding a feature, ADD to the codebase — don't reorganize what's already there
 - If tests fail after 2 attempts, output FAILED
 - Never modify files unrelated to the issue
 - Do NOT merge anything — the runner handles merging
