@@ -999,17 +999,16 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 run_outcomes.append(outcome)
             except DiffSuspicious as e:
                 number = issue["number"]
-                logger.warning(f"  [suspicious diff] #{number}: {e} — flagged for review")
+                logger.warning(f"  [suspicious diff] #{number}: {e} — abandoning immediately")
                 try:
                     gh.comment(repo, number,
-                        f"## 🤖 Agent\n\n⚠️ Suspicious content detected in diff — needs human review.\n\n"
+                        f"## 🤖 Agent\n\n⚠️ Suspicious content detected in diff — abandoned.\n\n"
                         f"```\n{e}\n```\n\n"
-                        f"Branch `{branch}` is available for inspection. "
-                        f"If this is a false positive, remove the `needs-review` label to retry.")
+                        f"Branch `{branch}` is available for manual inspection.")
                 except Exception:
                     pass
-                gh.add_label(repo, number, LABEL_REVIEW)
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "review", "reason": str(e)})
+                gh.add_label(repo, number, LABEL_ABANDONED)
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
