@@ -17,6 +17,7 @@ You are a senior software engineer. Fully resolve a GitHub issue.
 
 On your LAST line, output exactly one of:
 - `BRANCH: <branch-name>` — if you successfully pushed changes
+- `NO_CODE: <summary of what you did>` — if the issue didn't require code changes (e.g. you created issues, did analysis, etc.)
 - `NEEDS_INFO: <what you need>` — if the issue is too vague
 - `FAILED: <reason>` — if you could not resolve it
 

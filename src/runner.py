@@ -191,7 +191,13 @@ def _extract_branch(agent_output: str) -> str | None:
     for line in reversed(agent_output.strip().splitlines()):
         line = line.strip()
         if line.upper().startswith("BRANCH:"):
-            return line.split(":", 1)[1].strip().strip("`")
+            branch = line.split(":", 1)[1].strip().strip("`")
+            # Reject garbage values
+            if not branch or branch.upper() in ("N/A", "NONE", "NULL", ""):
+                return None
+            if "/" not in branch:
+                return None  # valid branches look like issue-16/short-desc
+            return branch
     return None
 
 
@@ -249,6 +255,13 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if "NEEDS_INFO" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
         gh.add_label(repo, number, LABEL_FAILED)
+        return
+
+    if "NO_CODE:" in result_upper:
+        gh.comment(repo, number, f"## 🤖 Agent\n\nCompleted (no code changes needed):\n\n{result}")
+        gh.add_label(repo, number, LABEL_DONE)
+        gh.close_issue(repo, number)
+        logger.info(f"  [no-code done] #{number}")
         return
 
     branch = _extract_branch(result) or _find_branch(number, repo_dir)
