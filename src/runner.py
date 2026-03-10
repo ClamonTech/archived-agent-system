@@ -17,6 +17,7 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src import gh, agents
@@ -458,6 +459,68 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
     logger.info(f"Planning: created {created} follow-up issues")
 
 
+# ── Run summary ──────────────────────────────────────────────────────────────
+
+def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
+                       outcomes: list[dict], planned_issues: list[dict]) -> Path:
+    """Write a timestamped markdown summary of the run to logs/runs/."""
+    logs_dir = Path(__file__).resolve().parent.parent / "logs" / "runs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
+    ts = started_at.strftime("%Y-%m-%dT%H-%M-%S")
+    repo_slug = repo.replace("/", "_")
+    summary_path = logs_dir / f"{ts}_{repo_slug}.md"
+
+    solved = [o for o in outcomes if o["outcome"] == "solved"]
+    failed = [o for o in outcomes if o["outcome"] == "failed"]
+    no_code = [o for o in outcomes if o["outcome"] == "no-code"]
+    skipped = [o for o in outcomes if o["outcome"] not in ("solved", "failed", "no-code")]
+
+    lines = [
+        f"# Run Summary: {repo}",
+        f"",
+        f"**Started:** {started_at.strftime('%Y-%m-%d %H:%M:%S UTC')}  ",
+        f"**Duration:** {duration_s:.0f}s  ",
+        f"**Issues processed:** {len(outcomes)}  ",
+        f"",
+    ]
+
+    if solved:
+        lines += ["## ✅ Solved", ""]
+        for o in solved:
+            lines.append(f"- #{o['number']}: {o['title']} → `{o.get('version', '')}`")
+        lines.append("")
+
+    if no_code:
+        lines += ["## 📝 No-code completed", ""]
+        for o in no_code:
+            lines.append(f"- #{o['number']}: {o['title']}")
+        lines.append("")
+
+    if failed:
+        lines += ["## ❌ Failed / Retrying", ""]
+        for o in failed:
+            reason = o.get("reason", "")
+            lines.append(f"- #{o['number']}: {o['title']}" + (f" — {reason[:120]}" if reason else ""))
+        lines.append("")
+
+    if skipped:
+        lines += ["## ⏭ Other", ""]
+        for o in skipped:
+            lines.append(f"- #{o['number']}: {o['title']} ({o['outcome']})")
+        lines.append("")
+
+    if planned_issues:
+        lines += ["## 🗺 Planned issues", ""]
+        for p in planned_issues:
+            lines.append(f"- #{p['number']}: {p['title']}")
+        lines.append("")
+
+    summary_path.write_text("\n".join(lines))
+    logger.info(f"Run summary written: {summary_path}")
+    return summary_path
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def _sort_by_priority(issues: list[dict]) -> list[dict]:
@@ -482,8 +545,6 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
     if not stale:
         return
 
-    from datetime import datetime, timezone
-
     for issue in stale:
         number = issue["number"]
         try:
@@ -507,6 +568,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False):
     start = time.time()
+    started_at = datetime.now(timezone.utc)
+    run_outcomes: list[dict] = []
+    planned_issues: list[dict] = []
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
 
@@ -555,13 +619,19 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     if solved:
                         branch, agent_result = solved
                         pending_merges.append((issue, branch, agent_result))
+                    else:
+                        # None = no-code done, needs-info abandoned, or PR created
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "no-code"})
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
+                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
 
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
             try:
                 _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch)
+                # Extract version from agent_result comment (best effort)
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "solved"})
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
@@ -576,6 +646,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 else:
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
@@ -583,7 +654,26 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     else:
         logger.info("No issues to process.")
 
-    # Plan next steps
+    # Plan next steps — capture which issues are new after planning
+    try:
+        open_before_plan = {i["number"] for i in gh.list_open_issues(repo)}
+    except Exception:
+        open_before_plan = set()
+
     plan_and_create_issues(repo, repo_dir, max_open_issues, model)
 
-    logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
+    try:
+        open_after_plan = gh.list_open_issues(repo)
+        planned_issues = [
+            {"number": i["number"], "title": i["title"]}
+            for i in open_after_plan
+            if i["number"] not in open_before_plan
+        ]
+    except Exception:
+        pass
+
+    duration_s = time.time() - start
+    if not dry_run and run_outcomes:
+        _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues)
+
+    logger.info(f"=== Run complete in {duration_s:.1f}s ===")

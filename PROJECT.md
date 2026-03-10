@@ -21,6 +21,7 @@ A fully autonomous development system where you:
 - [x] Merge conflict handling (re-solve from latest main)
 - [x] Planning phase (reads PROJECT.md, creates follow-up issues)
 - [x] Deploy script for Ubuntu servers
+- [x] Timestamped run summaries in logs/runs/ (markdown per run)
 
 ## Tech
 
