@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -25,6 +26,11 @@ from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, r
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
+
+# Track issue numbers actively being worked on by this process so the stale
+# detector does not reset them while an agent subprocess is still running.
+_active_issues: set[int] = set()
+_active_issues_lock = threading.Lock()
 
 LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
@@ -370,6 +376,9 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     logger.info(f"  [solving] #{number}: {issue['title']}")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
+    with _active_issues_lock:
+        _active_issues.add(number)
+
     try:
         return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout, default_branch)
     except Exception as e:
@@ -388,6 +397,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
             logger.info(f"  [retry queued] #{number}")
         return None
     finally:
+        with _active_issues_lock:
+            _active_issues.discard(number)
         gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
 
@@ -580,6 +591,10 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
 
     for issue in stale:
         number = issue["number"]
+        with _active_issues_lock:
+            if number in _active_issues:
+                logger.info(f"  [unstick] #{number} is actively being worked on, skipping reset")
+                continue
         try:
             raw = gh.gh(f"issue view {number} --repo {repo} --json updatedAt")
             updated = json.loads(raw).get("updatedAt", "")
