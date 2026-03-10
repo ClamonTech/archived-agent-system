@@ -844,6 +844,29 @@ def test_solve_only_pr_mode_applies_needs_review_label():
     assert LABEL_DONE not in add_label_calls
 
 
+def test_solve_only_pr_mode_create_pr_failure_raises():
+    """If _create_pr returns False, _solve_only must raise rather than silently apply needs-review."""
+    from pathlib import Path
+    from src.runner import _solve_only
+
+    issue = {"number": 42, "title": "Add feature Z", "labels": []}
+
+    with (
+        patch("src.runner._build_issue_prompt", return_value="prompt"),
+        patch("src.runner.agents.solve_issue", return_value="BRANCH: issue-42/add-feature-z"),
+        patch("src.runner._extract_branch", return_value="issue-42/add-feature-z"),
+        patch("src.runner._create_pr", return_value=False),
+        patch("src.runner.gh.comment"),
+        patch("src.runner.gh.add_label"),
+        patch("src.runner._log_event"),
+    ):
+        try:
+            _solve_only("org/repo", issue, Path("/fake"), auto_merge=False, model="claude-opus-4-6")
+            assert False, "Expected RuntimeError"
+        except RuntimeError:
+            pass
+
+
 def test_write_run_summary_pr_created_shown_in_awaiting_review():
     """pr-created outcomes must appear under '## 👀 Awaiting review', not '## ⏭ Other'."""
     from datetime import datetime, timezone
