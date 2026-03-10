@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src import gh, agents
-from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock
+from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -610,6 +610,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)
     _clean_git_locks(repo_dir)
+    cleanup_orphaned_worktrees(repo_dir)
     default_branch = get_default_branch(repo_dir)
     logger.info(f"Default branch: {default_branch}")
 

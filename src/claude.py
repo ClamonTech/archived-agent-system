@@ -12,6 +12,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -167,12 +168,87 @@ def cleanup_worktree(repo_dir: Path, path: str):
     """Remove a git worktree."""
     try:
         with repo_git_lock:
-            subprocess.run(
+            result = subprocess.run(
                 ["git", "worktree", "remove", path, "--force"],
                 cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
             )
+        if result.returncode != 0:
+            logger.warning(
+                f"Failed to clean up worktree {path}: git exited {result.returncode}: "
+                f"{result.stderr.strip()}"
+            )
     except Exception as e:
         logger.warning(f"Failed to clean up worktree {path}: {e}")
+
+
+def cleanup_orphaned_worktrees(repo_dir: Path, max_age_hours: int = 2):
+    """Remove orphaned agent worktrees left by crashed or SIGKILL'd processes.
+
+    Scans `git worktree list` for paths whose basename starts with ``agent-wt-``
+    and removes any that either no longer exist on disk or are older than
+    *max_age_hours*.  Called at startup so stale worktrees don't accumulate.
+    """
+    try:
+        with repo_git_lock:
+            result = subprocess.run(
+                ["git", "worktree", "list", "--porcelain"],
+                cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
+            )
+        if result.returncode != 0:
+            logger.warning(f"cleanup_orphaned_worktrees: git worktree list failed: {result.stderr.strip()}")
+            return
+    except Exception as e:
+        logger.warning(f"cleanup_orphaned_worktrees: could not list worktrees: {e}")
+        return
+
+    # Parse porcelain output — each entry is a blank-line-separated block;
+    # the first line of each block is "worktree <path>".
+    now = time.time()
+    max_age_secs = max_age_hours * 3600
+    orphaned: list[tuple[str, str]] = []
+
+    current_path: str | None = None
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            current_path = line[len("worktree "):]
+        elif not line and current_path:
+            # End of a worktree block — inspect if it looks like an agent temp dir
+            if Path(current_path).name.startswith("agent-wt-"):
+                wt = Path(current_path)
+                if not wt.exists():
+                    orphaned.append((current_path, "directory missing"))
+                else:
+                    try:
+                        age = now - wt.stat().st_mtime
+                        if age > max_age_secs:
+                            orphaned.append((current_path, f"age {age / 3600:.1f}h > {max_age_hours}h"))
+                    except OSError:
+                        orphaned.append((current_path, "stat failed"))
+            current_path = None
+
+    if not orphaned:
+        return
+
+    for path, reason in orphaned:
+        logger.warning(f"Removing orphaned worktree {path} ({reason})")
+        try:
+            with repo_git_lock:
+                subprocess.run(
+                    ["git", "worktree", "remove", path, "--force"],
+                    cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
+                )
+        except Exception as e:
+            logger.warning(f"Failed to remove orphaned worktree {path}: {e}")
+
+    # Prune any stale administrative files left in .git/worktrees/
+    try:
+        with repo_git_lock:
+            subprocess.run(
+                ["git", "worktree", "prune"],
+                cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
+            )
+    except Exception:
+        pass
 
 
 # ── Agent mode ───────────────────────────────────────────────────────────────
