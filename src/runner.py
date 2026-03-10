@@ -43,8 +43,9 @@ LABEL_RETRY = "status:retry"
 LABEL_ABANDONED = "status:abandoned"
 LABEL_AUTOFIX = "autofix"
 LABEL_AGENT = "agent-created"
+LABEL_REVIEW = "needs-review"
 
-ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED}
+ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED, LABEL_REVIEW}
 
 MAX_RETRIES = 3
 
@@ -90,6 +91,7 @@ def ensure_labels(repo: str):
         "priority:low": "0e8a16",
         LABEL_AUTOFIX: "d876e3",
         LABEL_AGENT: "c5def5",
+        LABEL_REVIEW: "ff9800",
     }.items():
         if name not in existing_names:
             try:
@@ -997,13 +999,17 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 run_outcomes.append(outcome)
             except DiffSuspicious as e:
                 number = issue["number"]
-                logger.warning(f"  [suspicious diff abandoned] #{number}: {e}")
+                logger.warning(f"  [suspicious diff] #{number}: {e} — flagged for review")
                 try:
-                    gh.comment(repo, number, f"## 🤖 Agent\n\n🚫 Abandoned: suspicious content detected in diff — {e}")
+                    gh.comment(repo, number,
+                        f"## 🤖 Agent\n\n⚠️ Suspicious content detected in diff — needs human review.\n\n"
+                        f"```\n{e}\n```\n\n"
+                        f"Branch `{branch}` is available for inspection. "
+                        f"If this is a false positive, remove the `needs-review` label to retry.")
                 except Exception:
                     pass
-                gh.add_label(repo, number, LABEL_ABANDONED)
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
+                gh.add_label(repo, number, LABEL_REVIEW)
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "review", "reason": str(e)})
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
