@@ -7,13 +7,12 @@ Usage:
     python run.py owner/repo --no-auto-merge   # create PRs instead of merging
     python run.py owner/repo --dry-run         # preview without running
     python run.py --setup                      # install cron jobs from config.yaml
-
-Safe to run overlapping — each issue is locked by its "in-progress" label.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -130,6 +129,21 @@ def show_history(n: int, repo: str | None = None):
     print(f"({len(files)} run{'s' if len(files) != 1 else ''} shown)")
 
 
+def _acquire_run_lock(repo: str):
+    """Acquire an exclusive non-blocking flock for this repo. Returns the open file object (must stay open). Returns None if already locked."""
+    safe_name = repo.replace("/", "_")
+    lock_path = f"/tmp/agent-system-{safe_name}.lock"
+    f = open(lock_path, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.write(str(os.getpid()))
+        f.flush()
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the agent system")
     parser.add_argument("repo", nargs="?", help="GitHub repo (owner/repo)")
@@ -170,6 +184,12 @@ def main():
                 break
     except (FileNotFoundError, yaml.YAMLError):
         pass
+
+    # Acquire per-repo process lock — exit if another instance is already running
+    lock_fh = _acquire_run_lock(args.repo)
+    if lock_fh is None:
+        logger.warning("⏭️  Another run is already in progress for %s — skipping tick", args.repo)
+        return
 
     # Load state and check backoff
     state = _load_state(args.repo)
