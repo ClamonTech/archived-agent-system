@@ -17,6 +17,7 @@ def test_solve_issue_calls_agent_with_correct_args():
             timeout=600,
             model="sonnet",
             repo="owner/repo",
+            repo_dir=None,
             log_path=None,
             structured=True,
         )
@@ -49,6 +50,7 @@ def test_solve_issue_custom_model_and_timeout():
             timeout=120,
             model="opus",
             repo="owner/repo",
+            repo_dir=None,
             log_path=Path("/tmp/log.txt"),
             structured=True,
         )

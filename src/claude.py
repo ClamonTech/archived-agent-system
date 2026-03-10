@@ -22,9 +22,14 @@ SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 REPOS_DIR = AGENT_ROOT / "repos"
 
-# Shared lock for git operations on the repo clone (worktree creation, fetch, checkout, etc.)
-# Worktrees themselves are isolated, but operations that touch .git/ must be serialized.
-repo_git_lock = threading.Lock()
+# Separate locks to reduce contention:
+# - _fetch_lock: serializes fetch/pull/checkout/merge on the shared clone
+# - _worktree_lock: serializes worktree add/remove (safe to run concurrently with fetch)
+_fetch_lock = threading.Lock()
+_worktree_lock = threading.Lock()
+
+# Alias kept for runner.py's _git() helper which runs merge/push ops on the shared clone.
+repo_git_lock = _fetch_lock
 
 # Git identity — reads from env vars, falls back to system git config
 GIT_USER_NAME = os.environ.get("AGENT_GIT_NAME", "")
@@ -130,7 +135,7 @@ def ensure_repo_clone(repo: str) -> Path:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     clone_dir = REPOS_DIR / repo.replace("/", "_")
 
-    with repo_git_lock:
+    with _fetch_lock:
         if clone_dir.exists():
             # Fetch first so symbolic-ref resolves correctly
             fetch_result = subprocess.run(
@@ -178,7 +183,7 @@ def ensure_repo_clone(repo: str) -> Path:
 def create_worktree(repo_dir: Path, branch: str = "main") -> str:
     """Create a temporary git worktree from a target repo (detached HEAD)."""
     tmpdir = tempfile.mkdtemp(prefix="agent-wt-")
-    with repo_git_lock:
+    with _worktree_lock:
         subprocess.run(
             ["git", "worktree", "add", "--detach", tmpdir, branch],
             cwd=str(repo_dir), capture_output=True, text=True, check=True,
@@ -190,7 +195,7 @@ def create_worktree(repo_dir: Path, branch: str = "main") -> str:
 def cleanup_worktree(repo_dir: Path, path: str):
     """Remove a git worktree."""
     try:
-        with repo_git_lock:
+        with _worktree_lock:
             result = subprocess.run(
                 ["git", "worktree", "remove", path, "--force"],
                 cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
@@ -212,7 +217,7 @@ def cleanup_orphaned_worktrees(repo_dir: Path, max_age_hours: int = 2):
     *max_age_hours*.  Called at startup so stale worktrees don't accumulate.
     """
     try:
-        with repo_git_lock:
+        with _worktree_lock:
             result = subprocess.run(
                 ["git", "worktree", "list", "--porcelain"],
                 cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
@@ -255,7 +260,7 @@ def cleanup_orphaned_worktrees(repo_dir: Path, max_age_hours: int = 2):
     for path, reason in orphaned:
         logger.warning(f"Removing orphaned worktree {path} ({reason})")
         try:
-            with repo_git_lock:
+            with _worktree_lock:
                 subprocess.run(
                     ["git", "worktree", "remove", path, "--force"],
                     cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
@@ -265,7 +270,7 @@ def cleanup_orphaned_worktrees(repo_dir: Path, max_age_hours: int = 2):
 
     # Prune any stale administrative files left in .git/worktrees/
     try:
-        with repo_git_lock:
+        with _worktree_lock:
             subprocess.run(
                 ["git", "worktree", "prune"],
                 cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
@@ -282,12 +287,13 @@ def agent(
     disallowed_tools: list[str] | None = None,
     cwd: str | None = None, timeout: int = 600,
     max_budget_usd: float | None = None, model: str | None = None,
-    repo: str | None = None, log_path: Path | None = None,
-    structured: bool = False,
+    repo: str | None = None, repo_dir: Path | None = None,
+    log_path: Path | None = None, structured: bool = False,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
     repo="owner/name" runs the agent in a worktree of that repo.
+    repo_dir= pre-fetched clone path; skips ensure_repo_clone when provided.
     cwd= overrides and runs in a specific directory instead.
     structured=True uses --output-format json and returns the model text extracted
     from the JSON envelope (suitable for further JSON parsing by the caller).
@@ -314,11 +320,11 @@ def agent(
     cmd.extend(["--permission-mode", "bypassPermissions"])
 
     worktree_path = None
-    repo_dir = None
     effective_cwd = cwd
 
     if repo and not cwd:
-        repo_dir = ensure_repo_clone(repo)
+        if repo_dir is None:
+            repo_dir = ensure_repo_clone(repo)
         worktree_path = create_worktree(repo_dir, get_default_branch(repo_dir))
         effective_cwd = worktree_path
 

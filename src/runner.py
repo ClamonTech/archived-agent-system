@@ -700,7 +700,7 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     _log_event(repo, "agent_started", {"number": number, "title": title})
     prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs, rules=rules)
     raw = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
-                             timeout=agent_timeout, log_path=log_path)
+                             timeout=agent_timeout, log_path=log_path, repo_dir=repo_dir)
 
     try:
         parsed = _parse_solve_response(raw)
