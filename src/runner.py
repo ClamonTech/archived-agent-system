@@ -14,6 +14,7 @@ import base64
 import difflib
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -709,6 +710,58 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
     return summary_path
 
 
+# ── Log pruning ──────────────────────────────────────────────────────────────
+
+_LOG_RUNS_MAX_AGE_DAYS = 7
+_LOG_ISSUE_DIR_MAX_AGE_DAYS = 14
+_EVENTS_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _prune_logs(repo: str):
+    """Remove old log files to prevent unbounded disk growth."""
+    now = time.time()
+    logs_root = _AGENT_ROOT / "logs"
+
+    # Delete logs/runs/*.md older than 7 days
+    runs_dir = logs_root / "runs"
+    if runs_dir.exists():
+        cutoff = now - _LOG_RUNS_MAX_AGE_DAYS * 86400
+        for f in runs_dir.glob("*.md"):
+            try:
+                if os.stat(f).st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass
+
+    repo_slug = repo.replace("/", "_")
+    repo_log_dir = logs_root / repo_slug
+    if not repo_log_dir.exists():
+        return
+
+    # Truncate events.jsonl if it exceeds 10 MB (keep last 10 MB)
+    events_path = repo_log_dir / "events.jsonl"
+    if events_path.exists():
+        try:
+            size = os.stat(events_path).st_size
+            if size > _EVENTS_MAX_BYTES:
+                data = events_path.read_bytes()
+                events_path.write_bytes(data[-_EVENTS_MAX_BYTES:])
+        except OSError:
+            pass
+
+    # Remove per-issue log dirs older than 14 days
+    cutoff = now - _LOG_ISSUE_DIR_MAX_AGE_DAYS * 86400
+    for entry in repo_log_dir.iterdir():
+        if not entry.is_dir() or not entry.name.isdigit():
+            continue
+        try:
+            if os.stat(entry).st_mtime < cutoff:
+                import shutil
+                shutil.rmtree(entry)
+        except OSError:
+            pass
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def _sort_by_priority(issues: list[dict]) -> list[dict]:
@@ -804,6 +857,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
     _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge})
+    _prune_logs(repo)
 
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)

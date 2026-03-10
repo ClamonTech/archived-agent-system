@@ -12,8 +12,10 @@ from src.runner import (
     _run_smoke_tests,
     _check_health,
     _unstick_stale_issues,
+    _prune_logs,
     plan_and_create_issues,
     DiffTooLarge,
+    _AGENT_ROOT,
 )
 
 
@@ -320,6 +322,87 @@ def test_unstick_stale_issues_resets_old_in_progress():
     ):
         _unstick_stale_issues("org/repo", stale_timeout=900)
     mock_remove.assert_called_once_with("org/repo", 5, "status:in-progress")
+
+
+# ── _prune_logs ───────────────────────────────────────────────────────────────
+
+def test_prune_logs_removes_old_run_summaries(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    runs_dir = tmp_path / "logs" / "runs"
+    runs_dir.mkdir(parents=True)
+
+    old_file = runs_dir / "2020-01-01T00-00-00_org_repo.md"
+    new_file = runs_dir / "2099-01-01T00-00-00_org_repo.md"
+    old_file.write_text("old")
+    new_file.write_text("new")
+
+    import time
+    old_mtime = time.time() - 8 * 86400  # 8 days ago
+    import os
+    os.utime(old_file, (old_mtime, old_mtime))
+
+    _prune_logs("org/repo")
+
+    assert not old_file.exists()
+    assert new_file.exists()
+
+
+def test_prune_logs_truncates_large_events_jsonl(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    repo_log_dir = tmp_path / "logs" / "org_repo"
+    repo_log_dir.mkdir(parents=True)
+    events_path = repo_log_dir / "events.jsonl"
+
+    # Write 11 MB of data
+    chunk = b"x" * 1024
+    with open(events_path, "wb") as f:
+        for _ in range(11 * 1024):
+            f.write(chunk)
+
+    _prune_logs("org/repo")
+
+    import src.runner as runner_mod
+    assert events_path.stat().st_size <= runner_mod._EVENTS_MAX_BYTES
+
+
+def test_prune_logs_keeps_small_events_jsonl(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    repo_log_dir = tmp_path / "logs" / "org_repo"
+    repo_log_dir.mkdir(parents=True)
+    events_path = repo_log_dir / "events.jsonl"
+    events_path.write_text('{"event": "run_started"}\n')
+
+    _prune_logs("org/repo")
+
+    assert events_path.read_text() == '{"event": "run_started"}\n'
+
+
+def test_prune_logs_removes_old_issue_dirs(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    repo_log_dir = tmp_path / "logs" / "org_repo"
+    repo_log_dir.mkdir(parents=True)
+
+    old_dir = repo_log_dir / "42"
+    new_dir = repo_log_dir / "99"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    (old_dir / "run.log").write_text("old log")
+    (new_dir / "run.log").write_text("new log")
+
+    import time, os
+    old_mtime = time.time() - 15 * 86400  # 15 days ago
+    os.utime(old_dir, (old_mtime, old_mtime))
+
+    _prune_logs("org/repo")
+
+    assert not old_dir.exists()
+    assert new_dir.exists()
+
+
+def test_prune_logs_ignores_missing_dirs(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    # Should not raise even when logs dirs don't exist
+    _prune_logs("org/repo")
 
 
 def test_unstick_stale_issues_skips_active_issues():
