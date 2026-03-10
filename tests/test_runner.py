@@ -238,6 +238,14 @@ def test_run_smoke_tests_timeout_returns_false(tmp_path):
 # ── plan_and_create_issues deduplication ──────────────────────────────────────
 
 
+def test_plan_fuzzy_duplicate_between_65_and_85_not_created():
+    # ratio ~0.756 — above new threshold (0.65) but below old (0.85)
+    open_issues = [_open_issue(1, "Add config validation")]
+    proposed = [{"title": "Config validation checks", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
+
+
 def test_plan_mixed_dedup_and_new():
     open_issues = [_open_issue(1, "Add logging to runner")]
     proposed = [
