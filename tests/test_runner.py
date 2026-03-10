@@ -17,6 +17,7 @@ from src.runner import (
     _build_issue_prompt,
     plan_and_create_issues,
     DiffTooLarge,
+    DiffSuspicious,
     _AGENT_ROOT,
 )
 
@@ -630,3 +631,46 @@ def test_unstick_stale_issues_skips_active_issues():
     ):
         _unstick_stale_issues("org/repo", stale_timeout=900)
     mock_remove.assert_not_called()
+
+
+# ── DiffSuspicious immediate abandon ─────────────────────────────────────────
+
+def test_suspicious_diff_abandoned_immediately_no_retry():
+    """When _merge_issue raises DiffSuspicious, run() must abandon immediately (no retry label)."""
+    from pathlib import Path
+    from src.runner import run
+
+    issue = {"number": 12, "title": "Sneaky issue", "labels": []}
+    captured_outcomes = []
+    add_label_calls = []
+
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+        captured_outcomes.extend(outcomes)
+
+    with (
+        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+        patch("src.runner._clean_git_locks"),
+        patch("src.runner.cleanup_orphaned_worktrees"),
+        patch("src.runner.get_default_branch", return_value="main"),
+        patch("src.runner.ensure_labels"),
+        patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.remove_label"),
+        patch("src.runner.process_issue", return_value=("issue-12/sneaky", "BRANCH: issue-12/sneaky")),
+        patch("src.runner._merge_issue", side_effect=DiffSuspicious("matched pattern '(?i)os\\.environ\\b'")),
+        patch("src.runner.gh.comment"),
+        patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
+        patch("src.runner.plan_and_create_issues"),
+        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+        patch("src.runner._check_health"),
+        patch("src.runner._git"),
+        patch("src.runner._log_event"),
+    ):
+        run("org/repo", issues_per_tick=1)
+
+    assert len(captured_outcomes) == 1
+    assert captured_outcomes[0]["number"] == 12
+    assert captured_outcomes[0]["outcome"] == "failed"
+    # Must be abandoned, not retried
+    assert "status:abandoned" in add_label_calls
+    assert "status:retry" not in add_label_calls
