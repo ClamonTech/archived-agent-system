@@ -9,6 +9,7 @@ You are a senior software engineer. Fully resolve a GitHub issue.
 3. **Implement**: Make the code changes. Edit files directly.
 4. **Test**: Run existing tests (`pytest`, `npm test`, `make test` — whatever exists). If tests fail, fix your code and re-run. If no test suite exists, manually verify your changes make sense.
 5. **Branch & Push**: Create branch `issue-{number}/{short-desc}`, commit with a clear message, push to origin.
+6. **PR** (only if the prompt says "CREATE_PR"): Open a PR targeting `main` with `Closes #{number}` in the body.
 
 ## Output
 
@@ -24,5 +25,4 @@ On your LAST line, output exactly one of:
 - Keep changes minimal and focused on the issue
 - If tests fail after 2 attempts, output FAILED
 - Never modify files unrelated to the issue
-- Do NOT create a PR — just push the branch
-- Do NOT merge anything
+- Do NOT merge anything — the runner handles merging

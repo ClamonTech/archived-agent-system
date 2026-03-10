@@ -1,22 +1,63 @@
 # Agent System
 
-Autonomous AI agent that resolves GitHub issues — implements code, runs tests, merges to main, and tags a release. One agent per issue, fully unattended.
+Autonomous AI agent that resolves GitHub issues, creates follow-up issues, and iteratively builds features overnight. One agent per issue, fully unattended.
 
 Uses Claude Code CLI with your subscription — no API key needed.
 
 ## How It Works
 
 ```
-Cron fires (every 2 min)
+Cron fires (every 2 min, configurable per repo)
   → Find open issues without a status label
   → For each issue (parallel):
       → Agent implements the fix in an isolated git worktree
       → Runs tests, commits, pushes branch
-      → Runner merges to main, tags a version (v1, v2, v3...)
-      → Closes the issue
+      → Auto-merge mode: merge to main, tag a version (v1, v2, v3...)
+      → PR-only mode: create a PR for human review
+      → Close the issue
+  → Plan next: analyze project goal, create follow-up issues
+  → Repeat — overnight, a single prompt becomes a full app
 ```
 
-Each version is tagged so you can rollback: `git reset --hard v5`
+## Self-Evolving Projects
+
+Create a `PROJECT.md` in your target repo with the overall goal:
+
+```markdown
+# Step Tracker App
+Build a mobile-friendly web app to track daily steps.
+Features: step logging, daily/weekly charts, goal setting, streaks.
+Tech: Python FastAPI backend, SQLite, vanilla JS frontend.
+```
+
+Then create one seed issue ("Set up project structure"). The agent system will:
+1. Solve the issue
+2. Read PROJECT.md, analyze what's done vs what's needed
+3. Create follow-up issues (capped at `max_open_issues`)
+4. Solve those on the next cron tick
+5. Repeat until the project goal is complete
+
+## Configuration
+
+Edit `config.yaml` to define target repos:
+
+```yaml
+repos:
+  - repo: owner/my-app
+    cron: "*/2 * * * *"      # every 2 minutes
+    auto_merge: true          # merge automatically
+    max_parallel: 3           # concurrent agents
+    max_open_issues: 10       # cap on agent-created issues
+    model: sonnet             # claude model
+
+  - repo: owner/production
+    cron: "*/5 * * * *"
+    auto_merge: false         # create PRs for human review
+    max_parallel: 2
+    max_open_issues: 5
+```
+
+Install cron jobs: `python3 run.py --setup`
 
 ## Architecture
 
@@ -25,46 +66,30 @@ agent-system/
 ├── src/
 │   ├── claude.py       # Claude Code CLI wrapper (ask + agent modes, worktree isolation)
 │   ├── gh.py           # GitHub CLI wrapper with retry logic
-│   ├── agents.py       # Single agent definition: solve_issue()
-│   └── runner.py       # Main loop: find issues → solve → merge → tag
+│   ├── agents.py       # Agent definitions: solve_issue(), plan_next()
+│   └── runner.py       # Main loop: solve → merge/PR → plan next
 ├── skills/
-│   └── solve-issue.md  # Agent skill prompt
-├── run.py              # Entry point
-├── deploy.sh           # One-command Ubuntu deployment
-└── README.md
-```
-
-Zero dependencies. Just Python 3.9+ stdlib, `claude` CLI, and `gh` CLI.
-
-## Setup
-
-```bash
-# 1. Clone
-git clone git@github.com:ClamonTech/agent-system.git
-cd agent-system
-
-# 2. Authenticate
-claude login     # Claude Code (uses your subscription)
-gh auth login    # GitHub CLI
-
-# 3. Run
-python3 run.py owner/repo
+│   ├── solve-issue.md  # Implementation skill
+│   └── plan-next.md    # Planning skill (generates follow-up issues)
+├── config.yaml         # Repo targets and settings
+├── run.py              # Entry point + cron setup
+└── deploy.sh           # One-command Ubuntu deployment
 ```
 
 ## Usage
 
 ```bash
-# Process all open issues once
-python3 run.py ClamonTech/my-project
+# Process one repo
+python3 run.py owner/repo
 
-# Preview what would be processed
-python3 run.py ClamonTech/my-project --dry-run
+# PR-only mode (no auto-merge)
+python3 run.py owner/repo --no-auto-merge
 
-# Run up to 3 agents in parallel
-python3 run.py ClamonTech/my-project --max-parallel 3
+# Preview without running
+python3 run.py owner/repo --dry-run
 
-# Run on a schedule (cron)
-# */2 * * * * cd /path/to/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
+# Install cron jobs from config.yaml
+python3 run.py --setup
 ```
 
 ## Issue Labels
@@ -87,22 +112,13 @@ git reset --hard v3 # rollback to v3
 
 ## Server Deployment
 
-One command on a fresh Ubuntu machine:
-
-```bash
-ssh your-server
-curl -sSL https://raw.githubusercontent.com/ClamonTech/agent-system/main/deploy.sh | bash -s -- owner/repo
-```
-
-Or clone first and run locally:
-
 ```bash
 git clone https://github.com/ClamonTech/agent-system.git
 cd agent-system
-./deploy.sh owner/repo
+./deploy.sh
 ```
 
-The script installs all dependencies (Python, Node, gh CLI, Claude Code CLI), clones the repo to `/opt/agent-system`, and sets up a cron job. You just need to authenticate afterwards:
+The script installs all dependencies, sets up cron jobs from config.yaml. Authenticate afterwards:
 
 ```bash
 gh auth login

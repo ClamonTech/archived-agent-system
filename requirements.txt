@@ -1,1 +1,1 @@
-# No dependencies — uses only stdlib + claude CLI + gh CLI
+pyyaml

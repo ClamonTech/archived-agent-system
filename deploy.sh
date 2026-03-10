@@ -2,25 +2,24 @@
 set -euo pipefail
 
 # Deploy agent-system on a fresh Ubuntu machine.
-# Usage: curl -sSL <raw-url>/deploy.sh | bash -s -- owner/repo
-#    or: ./deploy.sh owner/repo
+# Usage: ./deploy.sh              # install + setup cron from config.yaml
+#        ./deploy.sh --no-cron    # install only, skip cron setup
 
-REPO="${1:?Usage: deploy.sh owner/repo}"
 INSTALL_DIR="/opt/agent-system"
-CRON_INTERVAL="2"  # minutes (file lock prevents overlapping runs)
+SKIP_CRON="${1:-}"
 
 echo "=== Agent System Deployment ==="
 
 # ── System dependencies ──────────────────────────────────────────────────────
 
-echo "[1/6] Installing system packages..."
+echo "[1/7] Installing system packages..."
 sudo apt-get update -qq
-sudo apt-get install -y -qq git curl python3 nodejs npm > /dev/null
+sudo apt-get install -y -qq git curl python3 python3-pip nodejs npm > /dev/null
 
 # ── GitHub CLI ───────────────────────────────────────────────────────────────
 
 if ! command -v gh &> /dev/null; then
-    echo "[2/6] Installing GitHub CLI..."
+    echo "[2/7] Installing GitHub CLI..."
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -28,26 +27,26 @@ if ! command -v gh &> /dev/null; then
     sudo apt-get update -qq
     sudo apt-get install -y -qq gh > /dev/null
 else
-    echo "[2/6] GitHub CLI already installed."
+    echo "[2/7] GitHub CLI already installed."
 fi
 
 # ── Claude Code CLI ──────────────────────────────────────────────────────────
 
 if ! command -v claude &> /dev/null; then
-    echo "[3/6] Installing Claude Code CLI..."
+    echo "[3/7] Installing Claude Code CLI..."
     sudo npm install -g @anthropic-ai/claude-code > /dev/null 2>&1
 else
-    echo "[3/6] Claude Code CLI already installed."
+    echo "[3/7] Claude Code CLI already installed."
 fi
 
 # ── Clone repo ───────────────────────────────────────────────────────────────
 
 if [ -d "$INSTALL_DIR" ]; then
-    echo "[4/6] Updating existing installation..."
+    echo "[4/7] Updating existing installation..."
     cd "$INSTALL_DIR"
     git pull origin main
 else
-    echo "[4/6] Cloning agent-system..."
+    echo "[4/7] Cloning agent-system..."
     sudo git clone https://github.com/ClamonTech/agent-system.git "$INSTALL_DIR"
     sudo chown -R "$USER:$USER" "$INSTALL_DIR"
 fi
@@ -55,31 +54,30 @@ fi
 cd "$INSTALL_DIR"
 mkdir -p logs
 
+# ── Python dependencies ──────────────────────────────────────────────────────
+
+echo "[5/7] Installing Python dependencies..."
+pip3 install -q -r requirements.txt
+
 # ── Authentication ───────────────────────────────────────────────────────────
 
-echo "[5/6] Checking authentication..."
+echo "[6/7] Checking authentication..."
 
 if ! gh auth status &> /dev/null; then
-    echo "  GitHub CLI needs authentication. Run:"
-    echo "    gh auth login"
-    echo ""
+    echo "  ⚠ GitHub CLI needs auth. Run: gh auth login"
 fi
 
 if ! claude --version &> /dev/null 2>&1; then
-    echo "  Claude Code needs authentication. Run:"
-    echo "    claude login"
-    echo ""
+    echo "  ⚠ Claude Code needs auth. Run: claude login"
 fi
 
-# ── Cron job ─────────────────────────────────────────────────────────────────
+# ── Cron jobs from config ────────────────────────────────────────────────────
 
-CRON_CMD="*/${CRON_INTERVAL} * * * * cd ${INSTALL_DIR} && /usr/bin/python3 run.py ${REPO} >> logs/cron.log 2>&1"
-
-if crontab -l 2>/dev/null | grep -qF "agent-system"; then
-    echo "[6/6] Cron job already exists."
+if [ "$SKIP_CRON" = "--no-cron" ]; then
+    echo "[7/7] Skipping cron setup (--no-cron)."
 else
-    echo "[6/6] Adding cron job (every ${CRON_INTERVAL} min)..."
-    (crontab -l 2>/dev/null; echo "$CRON_CMD") | crontab -
+    echo "[7/7] Installing cron jobs from config.yaml..."
+    python3 run.py --setup
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
@@ -87,13 +85,13 @@ fi
 echo ""
 echo "=== Deployment complete ==="
 echo "  Installed at: ${INSTALL_DIR}"
-echo "  Repo target:  ${REPO}"
-echo "  Cron:         every ${CRON_INTERVAL} min"
 echo ""
 echo "Next steps:"
-echo "  1. gh auth login        (if not already authenticated)"
-echo "  2. claude login          (if not already authenticated)"
-echo "  3. python3 run.py ${REPO} --dry-run   (test it)"
+echo "  1. Edit config.yaml to add your repos"
+echo "  2. gh auth login"
+echo "  3. claude login"
+echo "  4. python3 run.py --setup          # install cron jobs"
+echo "  5. python3 run.py owner/repo --dry-run  # test"
 echo ""
-echo "Logs:  tail -f ${INSTALL_DIR}/logs/cron.log"
-echo "Tags:  git -C ${INSTALL_DIR} tag -l"
+echo "Logs:     tail -f ${INSTALL_DIR}/logs/cron.log"
+echo "Versions: git -C ${INSTALL_DIR} tag -l"
