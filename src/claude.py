@@ -73,16 +73,49 @@ def ask(prompt: str, system_prompt: str = "", timeout: int = 300, model: str | N
 
 # ── Target repo management ───────────────────────────────────────────────────
 
+def get_default_branch(repo_dir: Path) -> str:
+    """Detect the default branch from the remote (e.g. main, master, trunk)."""
+    result = subprocess.run(
+        ["git", "symbolic-ref", "refs/remotes/origin/HEAD"],
+        cwd=str(repo_dir), capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        ref = result.stdout.strip()
+        branch = ref.removeprefix("refs/remotes/origin/")
+        if branch:
+            return branch
+    # Fallback: ask the current branch name
+    result = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(repo_dir), capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        branch = result.stdout.strip()
+        if branch and branch != "HEAD":
+            return branch
+    return "main"
+
+
 def ensure_repo_clone(repo: str) -> Path:
     """Clone or pull a target repo into repos/<owner>/<name>. Returns the clone path."""
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     clone_dir = REPOS_DIR / repo.replace("/", "_")
 
     if clone_dir.exists():
+        # Fetch first so symbolic-ref resolves correctly
+        fetch_result = subprocess.run(
+            ["git", "fetch", "origin"], cwd=str(clone_dir),
+            capture_output=True, text=True, timeout=60,
+        )
+        if fetch_result.returncode != 0:
+            raise RuntimeError(
+                f"git fetch failed in {clone_dir}\n"
+                f"stdout: {fetch_result.stdout.strip()}\nstderr: {fetch_result.stderr.strip()}"
+            )
+        default_branch = get_default_branch(clone_dir)
         for cmd, timeout in [
-            (["git", "fetch", "origin"], 60),
-            (["git", "checkout", "main"], 30),
-            (["git", "pull", "origin", "main"], 60),
+            (["git", "checkout", default_branch], 30),
+            (["git", "pull", "origin", default_branch], 60),
         ]:
             result = subprocess.run(
                 cmd, cwd=str(clone_dir),
@@ -175,7 +208,7 @@ def agent(
 
     if repo and not cwd:
         repo_dir = ensure_repo_clone(repo)
-        worktree_path = create_worktree(repo_dir)
+        worktree_path = create_worktree(repo_dir, get_default_branch(repo_dir))
         effective_cwd = worktree_path
 
     try:
