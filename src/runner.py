@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from src import gh, agents
-from src.claude import ask, load_skill, ensure_repo_clone
+from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -96,12 +96,12 @@ class DiffTooLarge(Exception):
     pass
 
 
-def _check_diff_size(branch: str, repo_dir: Path):
+def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
     """Reject branches with suspiciously large diffs."""
-    files = _git(f"diff --name-only origin/main...origin/{branch}", repo_dir)
+    files = _git(f"diff --name-only origin/{default_branch}...origin/{branch}", repo_dir)
     file_count = len(files.strip().splitlines()) if files.strip() else 0
 
-    stat = _git(f"diff --shortstat origin/main...origin/{branch}", repo_dir)
+    stat = _git(f"diff --shortstat origin/{default_branch}...origin/{branch}", repo_dir)
     lines_changed = 0
     for part in stat.split(","):
         part = part.strip()
@@ -144,13 +144,13 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
     return True
 
 
-def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path) -> str:
-    """Merge branch into main, run smoke tests, tag, push. Auto-reverts on test failure."""
+def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main") -> str:
+    """Merge branch into default branch, run smoke tests, tag, push. Auto-reverts on test failure."""
     _git("fetch origin", repo_dir)
-    _check_diff_size(branch, repo_dir)
+    _check_diff_size(branch, repo_dir, default_branch)
 
-    _git("checkout main", repo_dir)
-    _git("pull origin main", repo_dir)
+    _git(f"checkout {default_branch}", repo_dir)
+    _git(f"pull origin {default_branch}", repo_dir)
 
     try:
         _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'", repo_dir)
@@ -169,7 +169,7 @@ def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path) -> str:
 
     version = _next_version(repo_dir)
     _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'", repo_dir)
-    _git(f"push origin main {version}", repo_dir)
+    _git(f"push origin {default_branch} {version}", repo_dir)
 
     try:
         _git(f"push origin --delete {branch}", repo_dir)
@@ -179,10 +179,10 @@ def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path) -> str:
     return version
 
 
-def _create_pr(repo: str, branch: str, issue_number: int, title: str):
+def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main"):
     try:
         gh.gh(
-            f'pr create --repo {repo} --head {branch} --base main '
+            f'pr create --repo {repo} --head {branch} --base {default_branch} '
             f'--title "{title}" --body-file -',
             input_text=f"Closes #{issue_number}\n\nAutonomously generated.",
         )
@@ -249,7 +249,8 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
 
 
 def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
-                       model: str, agent_timeout: int = 600, _conflict_retries: int = 0):
+                       model: str, agent_timeout: int = 600, _conflict_retries: int = 0,
+                       default_branch: str = "main"):
     """Solve an issue, then merge or create PR."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
@@ -280,24 +281,25 @@ def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
         raise RuntimeError(f"Agent did not push a branch. Output: {result[-200:]}")
 
     if not auto_merge:
-        _create_pr(repo, branch, number, title)
+        _create_pr(repo, branch, number, title, default_branch)
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
         return
 
     # Auto-merge mode
     try:
-        version = _merge_and_tag(branch, number, repo_dir)
+        version = _merge_and_tag(branch, number, repo_dir, default_branch)
     except DiffTooLarge as e:
         # Too large — raise so it retries (agent might make smaller changes next time)
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except MergeConflict:
-        logger.warning(f"  [conflict] #{number}: re-solving from latest main")
+        logger.warning(f"  [conflict] #{number}: re-solving from latest {default_branch}")
         try:
             _git(f"push origin --delete {branch}", repo_dir)
         except RuntimeError:
             pass
-        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout, _conflict_retries + 1)
+        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout,
+                                  _conflict_retries + 1, default_branch)
 
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
     gh.add_label(repo, number, LABEL_DONE)
@@ -316,13 +318,14 @@ def _count_failures(repo: str, number: int) -> int:
 
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
-                   agent_timeout: int = 600):
+                   agent_timeout: int = 600, default_branch: str = "main"):
     number = issue["number"]
     logger.info(f"  [solving] #{number}: {issue['title']}")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
     try:
-        _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout)
+        _solve_and_finish(repo, issue, repo_dir, auto_merge, model, agent_timeout,
+                          default_branch=default_branch)
     except Exception as e:
         failures = _count_failures(repo, number) + 1
         logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}")
@@ -477,6 +480,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)
+    default_branch = get_default_branch(repo_dir)
+    logger.info(f"Default branch: {default_branch}")
 
     ensure_labels(repo)
 
@@ -507,7 +512,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info(f"Processing {len(to_solve)} issues")
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch): i
                 for i in to_solve
             }
             for f in as_completed(futs):
@@ -517,8 +522,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     logger.error(f"Unexpected error: {e}")
 
         # Pull latest after all merges
-        _git("checkout main", repo_dir)
-        _git("pull origin main", repo_dir)
+        _git(f"checkout {default_branch}", repo_dir)
+        _git(f"pull origin {default_branch}", repo_dir)
     else:
         logger.info("No issues to process.")
 
