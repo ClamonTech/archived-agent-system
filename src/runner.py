@@ -898,6 +898,11 @@ def _check_health(repo: str, run_outcomes: list[dict]):
         original_number = o["number"]
         title = f"Fix: #{original_number} failed — {o['title']}"
 
+        # Skip fix-of-fix: if the failing issue is itself an autofix, stop the chain
+        if LABEL_AUTOFIX in o.get("labels", []):
+            logger.info(f"  [autofix] skipping fix-of-fix for #{original_number}")
+            continue
+
         # Skip if we already have an autofix for this
         if title in existing:
             continue
@@ -984,10 +989,10 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                         # "no-code", "abandoned", or "pr-created"
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
                     elif solved is None:
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details"})
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
-                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
+                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
 
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
@@ -1008,7 +1013,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 except Exception:
                     pass
                 gh.add_label(repo, number, LABEL_ABANDONED)
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
             except Exception as e:
                 number = issue["number"]
                 failures = _count_failures(repo, number) + 1
@@ -1023,7 +1028,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 else:
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
+                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
