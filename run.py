@@ -79,10 +79,20 @@ def main():
     if not args.repo:
         parser.error("repo is required (or use --setup)")
 
-    # Load repo-specific config if available
+    # Load config
     repo_cfg = {}
     try:
         config = load_config(args.config)
+
+        # Set git identity from config
+        git_user = config.get("git_user", {})
+        if git_user:
+            from src.claude import configure_git_identity
+            configure_git_identity(
+                git_user.get("name", "SimonCatMew"),
+                git_user.get("email", "SimonCatMew@users.noreply.github.com"),
+            )
+
         for rc in config.get("repos", []):
             if rc["repo"] == args.repo:
                 repo_cfg = rc

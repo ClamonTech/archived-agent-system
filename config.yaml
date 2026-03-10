@@ -1,5 +1,9 @@
 # Agent System Configuration
-# Each entry defines a target repository and its settings.
+
+# Git identity for all agent commits
+git_user:
+  name: SimonCatMew
+  email: SimonCatMew@users.noreply.github.com
 
 repos:
   # Example: auto-merge mode (fully autonomous)
