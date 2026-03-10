@@ -45,6 +45,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "issues_per_tick": int,
     "max_issues_created": int,
     "interval": int,
+    "rules": str,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -267,6 +268,7 @@ def main():
             issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 2),
             dry_run=args.dry_run,
             max_issues_created=repo_cfg.get("max_issues_created", 0),
+            rules=repo_cfg.get("rules", ""),
         )
 
         # Success — reset failure counter

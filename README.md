@@ -1,21 +1,25 @@
 # Agent System
 
-Autonomous AI agent that resolves GitHub issues, plans follow-ups, and iteratively builds features — fully unattended. Point it at a repo with a `PROJECT.md`, create one seed issue, and wake up to a working application.
+Autonomous multi-repo AI agent that continuously maintains and builds GitHub projects. Add repos to `config.yaml` with per-repo settings — agents resolve issues, plan follow-ups, and ship code around the clock without human intervention.
+
+Works on **any repo**: auto-detects tech stack, applies your custom rules, and carries the agent-system's guardrails everywhere.
 
 Uses [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) with your subscription (no API key) and [GitHub CLI](https://cli.github.com/) for all GitHub interactions.
 
 ## How it works
 
 ```
-Daemon loop (every N seconds, configurable)
+Daemon loop (every N seconds, per repo)
   │
   ├─ Self-update (git pull latest agent-system code)
   ├─ Clone/pull target repo
+  ├─ Auto-detect tech stack (if no CLAUDE.md)
   ├─ Unstick stale issues
   │
   ├─ Solve phase (parallel)
   │   ├─ Pick open issues sorted by priority
   │   ├─ Pre-solve: prompt injection scan on issue content
+  │   ├─ Inject: target CLAUDE.md + agent-system rules + per-repo rules
   │   ├─ Agent implements fix in isolated git worktree
   │   ├─ Push branch
   │   └─ Auto-merge or create PR (per config)
@@ -28,12 +32,38 @@ Daemon loop (every N seconds, configurable)
   └─ Plan phase
       ├─ Read PROJECT.md + file tree + open/closed issues
       ├─ Close outdated issues
-      └─ Create follow-up issues (capped, deduplicated)
+      ├─ Create follow-up issues (capped, deduplicated)
+      └─ Housekeeping-only mode when no PROJECT.md
 ```
+
+## Multi-repo setup
+
+`config.yaml` defines all your target repos:
+
+```yaml
+repos:
+  - repo: owner/frontend-app
+    auto_merge: true
+    rules: "Use pnpm. Run pnpm lint before pushing."
+
+  - repo: owner/api-server
+    auto_merge: false          # PRs for human review
+    rules: "Never modify Dockerfile. Always run make test."
+
+  - repo: owner/agent-system   # can maintain itself too
+    auto_merge: true
+```
+
+Agents on every repo get:
+- The **target repo's CLAUDE.md** (if it exists) for project-specific conventions
+- **Auto-detected tech stack** (language, package manager, test/web framework) when CLAUDE.md is missing
+- **Agent-system guardrails** (security rules, coding standards from agent-system's CLAUDE.md)
+- **Per-repo custom rules** from config.yaml
+- **Agent-system skills** (solve-issue, plan-next prompts)
 
 ## Self-evolving projects
 
-Create a `PROJECT.md` in your target repo with the overall goal:
+For greenfield repos, add a `PROJECT.md` with the overall goal:
 
 ```markdown
 # Step Tracker App
@@ -48,6 +78,8 @@ Create one seed issue ("Set up project structure"). The system will:
 3. Create follow-up issues (capped at `max_open_issues`)
 4. Solve those on the next tick
 5. Repeat until the project goal is complete
+
+For existing repos without PROJECT.md, agents solve issues and the planner runs in housekeeping-only mode (closing stale issues, no new issue creation).
 
 ## Requirements
 
@@ -113,11 +145,13 @@ repos:
     stale_timeout: 900        # stuck issue reset threshold
     issues_per_tick: 2        # max issues per run
     max_issues_created: 0     # lifetime cap on planner issues (0 = unlimited)
+    rules: "Use pnpm. Run pnpm lint before pushing."  # per-repo custom rules
 
   - repo: owner/production
     auto_merge: false         # create PRs for human review
     max_parallel: 2
     max_open_issues: 10
+    rules: "Never modify Dockerfile or CI config."
 ```
 
 ## Architecture

@@ -92,3 +92,15 @@ def test_empty_repos_passes():
     raw = {"repos": []}
     result = validate_config(raw)
     assert result["repos"] == []
+
+
+def test_rules_field_accepted():
+    raw = {"repos": [{"repo": "owner/repo", "rules": "Never modify Dockerfile."}]}
+    result = validate_config(raw)
+    assert result["repos"][0]["rules"] == "Never modify Dockerfile."
+
+
+def test_rules_wrong_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "rules": 123}]}
+    with pytest.raises(ValueError, match="rules"):
+        validate_config(raw)

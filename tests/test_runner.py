@@ -17,6 +17,7 @@ from src.runner import (
     _prune_logs,
     _prune_stale_remote_branches,
     _build_issue_prompt,
+    _detect_repo_context,
     plan_and_create_issues,
     DiffTooLarge,
     DiffSuspicious,
@@ -1072,3 +1073,273 @@ def test_sweep_pr_status_no_pr_found_resets_to_todo():
 
     assert LABEL_REVIEW in remove_calls
     mock_add.assert_not_called()
+
+
+# ── _detect_repo_context ─────────────────────────────────────────────────────
+
+def test_detect_repo_context_python_project(tmp_path):
+    """Detects Python + pyproject.toml + pytest."""
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "conftest.py").touch()
+
+    ls_tree_output = "src/main.py\nsrc/utils.py\ntests/test_main.py\nREADME.md\n"
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(stdout=ls_tree_output)
+        result = _detect_repo_context(tmp_path)
+
+    assert "Python" in result
+    assert "pyproject.toml" in result
+    assert "pytest" in result
+
+
+def test_detect_repo_context_typescript_nextjs(tmp_path):
+    """Detects TypeScript + npm + Jest + Next.js."""
+    (tmp_path / "package.json").touch()
+    (tmp_path / "jest.config.ts").touch()
+    (tmp_path / "next.config.js").touch()
+
+    ls_tree_output = "src/app.tsx\nsrc/utils.ts\nsrc/index.ts\npackage.json\n"
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(stdout=ls_tree_output)
+        result = _detect_repo_context(tmp_path)
+
+    assert "TypeScript" in result
+    assert "npm" in result
+    assert "Jest" in result
+    assert "Next.js" in result
+
+
+def test_detect_repo_context_no_code_files(tmp_path):
+    """Returns empty string when no recognized code files."""
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(stdout="README.md\nLICENSE\n")
+        result = _detect_repo_context(tmp_path)
+
+    assert result == ""
+
+
+def test_detect_repo_context_git_failure(tmp_path):
+    """Returns empty string when git ls-tree fails."""
+    with patch("subprocess.run", side_effect=Exception("git not found")):
+        result = _detect_repo_context(tmp_path)
+
+    assert result == ""
+
+
+# ── _build_issue_prompt with rules and tech detection ────────────────────────
+
+def test_build_issue_prompt_includes_rules():
+    from pathlib import Path
+
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False), \
+             patch("src.runner._detect_repo_context", return_value=""):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir,
+                                         rules="Never modify Dockerfile. Always run make lint.")
+
+    assert "Custom rules" in prompt
+    assert "Never modify Dockerfile" in prompt
+    assert "Always run make lint" in prompt
+
+
+def test_build_issue_prompt_no_rules_no_section():
+    from pathlib import Path
+
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False), \
+             patch("src.runner._detect_repo_context", return_value=""):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir, rules="")
+
+    assert "Custom rules" not in prompt
+
+
+def test_build_issue_prompt_tech_detection_when_no_claude_md():
+    from pathlib import Path
+
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+        patch("src.runner._detect_repo_context", return_value="This is a Python project using pip.") as mock_detect,
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    mock_detect.assert_called_once()
+    assert "Detected tech stack" in prompt
+    assert "Python project using pip" in prompt
+
+
+def test_build_issue_prompt_includes_agent_system_guardrails(tmp_path):
+    """When working on an external repo, agent-system CLAUDE.md is included."""
+    from pathlib import Path
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    # Create a fake agent-system CLAUDE.md
+    agent_claude = tmp_path / "CLAUDE.md"
+    agent_claude.write_text("# Agent Rules\n- Always test before pushing\n")
+
+    # Use a real repo_dir that does NOT have CLAUDE.md
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+        patch("src.runner._AGENT_ROOT", tmp_path),
+        patch("src.runner._detect_repo_context", return_value=""),
+    ):
+        prompt = _build_issue_prompt("org/repo", issue, external_dir)
+
+    assert "Agent system operational rules" in prompt
+    assert "Always test before pushing" in prompt
+
+
+def test_build_issue_prompt_skips_guardrails_for_self(tmp_path):
+    """When target repo IS agent-system, don't duplicate CLAUDE.md."""
+    from pathlib import Path
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    # Agent-system CLAUDE.md and target repo CLAUDE.md are the same file
+    agent_claude = tmp_path / "CLAUDE.md"
+    agent_claude.write_text("# Project Conventions\n- Some rule\n")
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+        patch("src.runner._AGENT_ROOT", tmp_path),
+    ):
+        # repo_dir IS the agent-system dir (same CLAUDE.md)
+        prompt = _build_issue_prompt("org/repo", issue, tmp_path)
+
+    assert "Agent system operational rules" not in prompt
+    # Target repo's CLAUDE.md should still be included
+    assert "CLAUDE.md (project conventions)" in prompt
+
+
+def test_plan_includes_guardrails_for_external_repo(tmp_path):
+    """Planner context includes agent-system guardrails when working on external repos."""
+    from pathlib import Path
+    import json as _json
+
+    agent_claude = tmp_path / "CLAUDE.md"
+    agent_claude.write_text("# Agent Rules\n- Keep it simple\n")
+
+    captured_context = []
+
+    def fake_plan_next(context, model="sonnet"):
+        captured_context.append(context)
+        return _json.dumps({"close": [], "create": []})
+
+    def fake_exists(self):
+        if str(self) == str(agent_claude):
+            return True
+        if str(self).endswith("PROJECT.md"):
+            return True
+        return False
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[]),
+        patch("src.runner.gh.gh", return_value=_json.dumps([])),
+        patch("src.runner._git", return_value=""),
+        patch("src.runner.load_skill", return_value=""),
+        patch("src.runner.agents.plan_next", side_effect=fake_plan_next),
+        patch("src.runner._AGENT_ROOT", tmp_path),
+        patch("pathlib.Path.exists", fake_exists),
+        patch("pathlib.Path.read_text", return_value="Build a step tracker"),
+        patch("pathlib.Path.resolve", lambda self: self),
+    ):
+        plan_and_create_issues("org/repo", Path("/external/repo"), max_open_issues=30)
+
+    assert len(captured_context) == 1
+    assert "Agent System Rules" in captured_context[0]
+
+
+# ── plan_and_create_issues without PROJECT.md ────────────────────────────────
+
+def test_plan_without_project_md_only_closes():
+    """Without PROJECT.md, planner runs housekeeping only — create is forced empty."""
+    from pathlib import Path
+    import json as _json
+
+    open_issues = [_open_issue(1, "Old done issue"), _open_issue(2, "Still needed")]
+
+    plan_response = {
+        "close": [{"number": 1, "reason": "Already done"}],
+        "create": [{"title": "Should not be created", "body": "x", "priority": "high"}],
+    }
+
+    created = []
+    closed = []
+
+    def fake_create_issue(repo, title, body, labels=None):
+        created.append(title)
+        return 99
+
+    def fake_close_issue(repo, number):
+        closed.append(number)
+
+    def fake_exists(self):
+        if str(self).endswith("PROJECT.md"):
+            return False
+        return False
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=open_issues),
+        patch("src.runner.gh.gh", return_value=_json.dumps([])),
+        patch("src.runner._git", return_value=""),
+        patch("src.runner.load_skill", return_value=""),
+        patch("src.runner.agents.plan_next", return_value=_json.dumps(plan_response)),
+        patch("src.runner.gh.create_issue", side_effect=fake_create_issue),
+        patch("src.runner.gh.close_issue", side_effect=fake_close_issue),
+        patch("src.runner.gh.comment"),
+        patch("pathlib.Path.exists", fake_exists),
+    ):
+        plan_and_create_issues("org/repo", Path("/fake"), max_open_issues=30)
+
+    # Safety net: create must be empty even if planner returns items
+    assert created == []
+    # Close should still work
+    assert 1 in closed
+
+
+def test_plan_with_rules_includes_rules_in_context():
+    """Rules should appear in the planner context."""
+    from pathlib import Path
+    import json as _json
+
+    captured_context = []
+
+    def fake_plan_next(context, model="sonnet"):
+        captured_context.append(context)
+        return _json.dumps({"close": [], "create": []})
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=[]),
+        patch("src.runner.gh.gh", return_value=_json.dumps([])),
+        patch("src.runner._git", return_value=""),
+        patch("src.runner.load_skill", return_value=""),
+        patch("src.runner.agents.plan_next", side_effect=fake_plan_next),
+        patch("pathlib.Path.exists", return_value=True),
+        patch("pathlib.Path.read_text", return_value="Build a step tracker"),
+    ):
+        plan_and_create_issues("org/repo", Path("/fake"), max_open_issues=30,
+                                rules="Always run make lint before pushing.")
+
+    assert len(captured_context) == 1
+    assert "Custom Rules" in captured_context[0]
+    assert "Always run make lint" in captured_context[0]

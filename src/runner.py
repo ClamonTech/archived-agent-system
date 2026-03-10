@@ -581,8 +581,90 @@ def _extract_issue_from_pr(pr: dict) -> int | None:
     return None
 
 
+def _detect_repo_context(repo_dir: Path) -> str:
+    """Auto-detect language, package manager, test framework, and framework from repo contents."""
+    # Detect language from file extensions
+    try:
+        tree = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=10,
+        ).stdout
+    except Exception:
+        return ""
+
+    ext_map: dict[str, str] = {
+        ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
+        ".jsx": "JavaScript", ".go": "Go", ".rs": "Rust", ".rb": "Ruby",
+        ".java": "Java", ".kt": "Kotlin", ".swift": "Swift", ".cs": "C#",
+        ".cpp": "C++", ".c": "C", ".php": "PHP",
+    }
+    ext_counts: dict[str, int] = {}
+    for line in tree.splitlines():
+        _, ext = os.path.splitext(line)
+        if ext in ext_map:
+            lang = ext_map[ext]
+            ext_counts[lang] = ext_counts.get(lang, 0) + 1
+
+    if not ext_counts:
+        return ""
+
+    language = max(ext_counts, key=ext_counts.get)
+
+    # Detect package manager
+    pkg_managers = [
+        ("package.json", "npm"), ("yarn.lock", "yarn"), ("pnpm-lock.yaml", "pnpm"),
+        ("pyproject.toml", "pyproject.toml"), ("requirements.txt", "pip"),
+        ("Cargo.toml", "Cargo"), ("go.mod", "Go modules"), ("Gemfile", "Bundler"),
+        ("composer.json", "Composer"), ("build.gradle", "Gradle"), ("pom.xml", "Maven"),
+    ]
+    pkg = None
+    for filename, name in pkg_managers:
+        if (repo_dir / filename).exists():
+            pkg = name
+            break
+
+    # Detect test framework
+    test_frameworks = [
+        ("pytest.ini", "pytest"), ("conftest.py", "pytest"), ("setup.cfg", "pytest"),
+        ("jest.config.js", "Jest"), ("jest.config.ts", "Jest"),
+        ("jest.config.mjs", "Jest"), ("jest.config.cjs", "Jest"),
+        ("vitest.config.ts", "Vitest"), ("vitest.config.js", "Vitest"),
+        (".mocharc.yml", "Mocha"), (".mocharc.json", "Mocha"),
+        ("karma.conf.js", "Karma"),
+    ]
+    test_fw = None
+    for filename, name in test_frameworks:
+        if (repo_dir / filename).exists():
+            test_fw = name
+            break
+
+    # Detect framework
+    frameworks = [
+        ("next.config.js", "Next.js"), ("next.config.ts", "Next.js"), ("next.config.mjs", "Next.js"),
+        ("vite.config.ts", "Vite"), ("vite.config.js", "Vite"),
+        ("nuxt.config.ts", "Nuxt"), ("angular.json", "Angular"),
+        ("svelte.config.js", "SvelteKit"),
+        ("manage.py", "Django"), ("app.py", "Flask"),
+    ]
+    framework = None
+    for filename, name in frameworks:
+        if (repo_dir / filename).exists():
+            framework = name
+            break
+
+    parts = [f"This is a {language} project"]
+    if pkg:
+        parts[0] += f" using {pkg}"
+    if test_fw:
+        parts.append(f"Test framework: {test_fw}.")
+    if framework:
+        parts.append(f"Framework: {framework}.")
+    return " ".join(parts) + ("." if not parts[0].endswith(".") else "")
+
+
 def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
-                        open_prs: list[dict] | None = None) -> str:
+                        open_prs: list[dict] | None = None,
+                        rules: str = "") -> str:
     """Build a rich prompt with issue + project context."""
     number = issue["number"]
     title = issue["title"]
@@ -592,10 +674,27 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
 
     parts = [f"Repository: {repo}", f"Issue #{number}: {title}", f"\n{body}"]
 
-    # Include CLAUDE.md if it exists
+    # Include target repo's CLAUDE.md if it exists, otherwise auto-detect tech stack
     claude_md = repo_dir / "CLAUDE.md"
     if claude_md.exists():
         parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{claude_md.read_text()[:3000]}")
+    else:
+        tech = _detect_repo_context(repo_dir)
+        if tech:
+            parts.append(f"\n\n--- Detected tech stack ---\n{tech}")
+
+    # Always include agent-system's own guardrails (skip if target repo IS agent-system)
+    agent_system_claude_md = _AGENT_ROOT / "CLAUDE.md"
+    if agent_system_claude_md.exists():
+        try:
+            is_same = claude_md.exists() and claude_md.resolve() == agent_system_claude_md.resolve()
+        except (OSError, ValueError):
+            is_same = False
+        if not is_same:
+            parts.append(
+                f"\n\n--- Agent system operational rules (always follow) ---\n"
+                f"{agent_system_claude_md.read_text()[:3000]}"
+            )
 
     # Include recent closed issues for context
     try:
@@ -637,6 +736,9 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
                 + "\n\nAvoid modifying the same files as these PRs unless your issue specifically requires it."
             )
 
+    if rules:
+        parts.append(f"\n\n--- Custom rules ---\n{rules}")
+
     return "\n".join(parts)
 
 
@@ -644,14 +746,15 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 model: str, agent_timeout: int = 600,
                 default_branch: str = "main",
                 log_path: Path | None = None,
-                open_prs: list[dict] | None = None) -> tuple[str, str] | str:
+                open_prs: list[dict] | None = None,
+                rules: str = "") -> tuple[str, str] | str:
     """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
     was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise."""
     number = issue["number"]
     title = issue["title"]
 
     _log_event(repo, "agent_started", {"number": number, "title": title})
-    prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs)
+    prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs, rules=rules)
     result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
                                 timeout=agent_timeout, log_path=log_path)
     result_upper = result.upper()
@@ -690,7 +793,8 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
 def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  repo_dir: Path, model: str, agent_timeout: int,
-                 default_branch: str = "main", _conflict_retries: int = 0) -> str | None:
+                 default_branch: str = "main", _conflict_retries: int = 0,
+                 rules: str = "") -> str | None:
     """Merge a solved branch into default_branch. Must be called from the main thread only.
     Returns the branch name on success, or None."""
     if _conflict_retries >= 3:
@@ -710,11 +814,11 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
             _git(f"push origin --delete {branch}", repo_dir)
         except RuntimeError:
             pass
-        solved = _solve_only(repo, issue, repo_dir, True, model, agent_timeout, default_branch)
+        solved = _solve_only(repo, issue, repo_dir, True, model, agent_timeout, default_branch, rules=rules)
         if isinstance(solved, tuple):
             new_branch, new_result = solved
             return _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
-                         default_branch, _conflict_retries + 1)
+                         default_branch, _conflict_retries + 1, rules=rules)
         return None
 
     _log_event(repo, "issue_merged", {"number": number, "branch": branch, "version": version})
@@ -740,7 +844,8 @@ def _count_failures(repo: str, number: int) -> int:
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
                    agent_timeout: int = 600, default_branch: str = "main",
-                   open_prs: list[dict] | None = None) -> tuple[str, str] | str | None:
+                   open_prs: list[dict] | None = None,
+                   rules: str = "") -> tuple[str, str] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
     and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
     for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
@@ -768,7 +873,7 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
     try:
         return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout,
-                           default_branch, log_path=log_path, open_prs=open_prs)
+                           default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
     except ClaudeQuotaError:
         logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")
         _log_event(repo, "issue_quota_skipped", {"number": number})
@@ -809,7 +914,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
 def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
                             model: str = "sonnet", max_issues_created: int = 0,
-                            open_prs: list[dict] | None = None):
+                            open_prs: list[dict] | None = None,
+                            rules: str = ""):
     """Always run the planner to reprioritize. Only create new issues if under cap.
     max_issues_created: lifetime cap on planner-created issues (0 = unlimited)."""
     all_issues = gh.list_open_issues(repo)
@@ -831,10 +937,12 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     # Read PROJECT.md from the local clone (more reliable than API)
     project_md = repo_dir / "PROJECT.md"
-    if not project_md.exists():
-        logger.info("Planning: no PROJECT.md found, skipping.")
-        return
-    project_goal = project_md.read_text()[:5000]
+    has_project_md = project_md.exists()
+    if has_project_md:
+        project_goal = project_md.read_text()[:5000]
+    else:
+        project_goal = None
+        logger.info("Planning: no PROJECT.md found, running housekeeping-only mode.")
 
     # Get actual file tree for the planner to see what's built
     try:
@@ -860,11 +968,16 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     skill_text = load_skill("plan-next")
 
-    if at_capacity:
+    if not has_project_md or at_capacity:
         create_instruction = (
             f"There are already {open_count} open issues (cap: {max_open_issues}). "
             f"Do NOT create new issues (set create to []). Focus on closing outdated/done issues."
         )
+        if not has_project_md:
+            create_instruction = (
+                "No PROJECT.md found. Only close outdated or completed issues. "
+                "Do NOT create new issues (set create to [])."
+            )
     else:
         create_instruction = f"Create at most {slots} new issues. Order by dependency (foundational first)."
 
@@ -877,13 +990,36 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         )
         pr_section = f"## Open PRs (in-flight work, not yet merged)\n{pr_summary}\n\n"
 
+    rules_section = ""
+    if rules:
+        rules_section = f"## Custom Rules\n{rules}\n\n"
+
+    # Include agent-system guardrails for the planner too
+    guardrails_section = ""
+    agent_system_claude_md = _AGENT_ROOT / "CLAUDE.md"
+    if agent_system_claude_md.exists():
+        try:
+            target_claude_md = repo_dir / "CLAUDE.md"
+            is_same = target_claude_md.exists() and target_claude_md.resolve() == agent_system_claude_md.resolve()
+        except (OSError, ValueError):
+            is_same = False
+        if not is_same:
+            guardrails_section = (
+                f"## Agent System Rules (always follow)\n"
+                f"{agent_system_claude_md.read_text()[:3000]}\n\n"
+            )
+
+    project_section = f"## Project Goal (PROJECT.md)\n{project_goal}\n\n" if has_project_md else ""
+
     context = (
         f"{skill_text}\n\n---\n\n"
-        f"## Project Goal (PROJECT.md)\n{project_goal}\n\n"
+        f"{guardrails_section}"
+        f"{project_section}"
         f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
         f"## Open Issues\n{open_issues}\n\n"
         f"{pr_section}"
         f"## Recently Completed\n{closed_summary}\n\n"
+        f"{rules_section}"
         f"{create_instruction}"
     )
 
@@ -914,6 +1050,10 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     to_close = plan.get("close", [])
     to_create = plan.get("create", [])
+
+    # Safety net: never create issues without a PROJECT.md
+    if not has_project_md:
+        to_create = []
 
     # Close outdated/done issues
     issue_map = {i["number"]: i for i in all_issues}
@@ -1268,7 +1408,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False,
-        max_issues_created: int = 0):
+        max_issues_created: int = 0, rules: str = ""):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -1356,7 +1496,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules): i
                 for i in to_solve
             }
             for f in as_completed(futs):
@@ -1378,7 +1518,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
             try:
-                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch)
+                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules)
                 outcome: dict = {"number": issue["number"], "title": issue["title"], "outcome": "solved"}
                 if version:
                     outcome["version"] = version
@@ -1426,7 +1566,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         open_before_plan = set()
 
     plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created,
-                           open_prs=open_prs)
+                           open_prs=open_prs, rules=rules)
 
     try:
         open_after_plan = gh.list_open_issues(repo)
