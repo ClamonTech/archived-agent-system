@@ -50,6 +50,8 @@ def setup_cron(config_path: str = CONFIG_PATH):
         cmd = f"{cron} cd {script_dir} && /usr/bin/python3 run.py --config {os.path.abspath(config_path)} --repo {repo} >> logs/cron.log 2>&1 # agent-system"
         lines.append(cmd)
 
+    os.makedirs(os.path.join(script_dir, "logs"), exist_ok=True)
+
     new_crontab = "\n".join(lines) + "\n"
     subprocess.run(["crontab", "-"], input=new_crontab, text=True, check=True)
 
