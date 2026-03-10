@@ -151,9 +151,9 @@ def test_next_version_git_error_returns_v1():
 
 # ── _check_diff_size ──────────────────────────────────────────────────────────
 
-def _patch_git_responses(files_output, stat_output):
-    """Patch _git to return files_output on first call, stat_output on second."""
-    responses = iter([files_output, stat_output])
+def _patch_git_responses(files_output, stat_output, diff_output=""):
+    """Patch _git to return files_output on first call, stat_output on second, diff_output on third."""
+    responses = iter([files_output, stat_output, diff_output])
     return patch("src.runner._git", side_effect=lambda *a, **kw: next(responses))
 
 

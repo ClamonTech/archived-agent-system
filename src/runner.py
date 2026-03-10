@@ -372,9 +372,9 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
 def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 model: str, agent_timeout: int = 600,
                 default_branch: str = "main",
-                log_path: Path | None = None) -> tuple[str, str] | None:
+                log_path: Path | None = None) -> tuple[str, str] | str:
     """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
-    was pushed; handles no-code/needs-info/PR cases inline and returns None."""
+    was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise."""
     number = issue["number"]
     title = issue["title"]
 
@@ -387,14 +387,14 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if "NEEDS_INFO" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
         gh.add_label(repo, number, LABEL_ABANDONED)
-        return None
+        return "abandoned"
 
     if "NO_CODE:" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nCompleted (no code changes needed):\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
         gh.close_issue(repo, number)
         logger.info(f"  [no-code done] #{number}")
-        return None
+        return "no-code"
 
     branch = _extract_branch(result) or _find_branch(number, repo_dir)
 
@@ -408,7 +408,7 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
         _create_pr(repo, branch, number, title, default_branch)
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
-        return None
+        return "pr-created"
 
     # Caller will merge sequentially
     return (branch, result)
@@ -458,9 +458,10 @@ def _count_failures(repo: str, number: int) -> int:
 
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
-                   agent_timeout: int = 600, default_branch: str = "main") -> tuple[str, str] | None:
+                   agent_timeout: int = 600, default_branch: str = "main") -> tuple[str, str] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
-    and the agent pushed a branch; None otherwise. Merging is done by the caller."""
+    and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
+    for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
     number = issue["number"]
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_") / str(number)
@@ -566,18 +567,25 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     try:
         raw = agents.plan_next(context, model=model).strip()
-        # Extract JSON object {close: [], create: []} or fall back to array
-        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-        if json_match:
-            plan = json.loads(json_match.group())
-        else:
-            # Fall back to old array format
-            arr_match = re.search(r'\[.*\]', raw, re.DOTALL)
-            if arr_match:
-                plan = {"close": [], "create": json.loads(arr_match.group())}
+        # Try parsing the whole response first (handles clean JSON output)
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                plan = {"close": [], "create": parsed}
             else:
-                logger.warning(f"Planning: no JSON found in response: {raw[:200]}")
-                return
+                plan = parsed
+        except json.JSONDecodeError:
+            # Fall back to extracting JSON from surrounding text
+            json_match = re.search(r'\{[^[]*"(?:close|create)".*\}', raw, re.DOTALL)
+            if json_match:
+                plan = json.loads(json_match.group())
+            else:
+                arr_match = re.search(r'\[.*\]', raw, re.DOTALL)
+                if arr_match:
+                    plan = {"close": [], "create": json.loads(arr_match.group())}
+                else:
+                    logger.warning(f"Planning: no JSON found in response: {raw[:200]}")
+                    return
     except (json.JSONDecodeError, RuntimeError) as e:
         logger.error(f"Planning failed: {e} — raw output: {raw[:300] if 'raw' in dir() else 'no output'}")
         return
@@ -857,12 +865,13 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 issue = futs[f]
                 try:
                     solved = f.result()
-                    if solved:
+                    if isinstance(solved, tuple):
                         branch, agent_result = solved
                         pending_merges.append((issue, branch, agent_result))
-                    else:
-                        # None = no-code done, needs-info abandoned, or PR created
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "no-code"})
+                    elif isinstance(solved, str):
+                        # "no-code", "abandoned", or "pr-created"
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
+                    # else None = failure already recorded inside process_issue
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e)})
