@@ -9,19 +9,15 @@ Usage:
 
 Cron example (every 2 min):
     */2 * * * * cd /opt/agent-system && python3 run.py owner/repo >> logs/cron.log 2>&1
+
+Safe to run overlapping — each issue is locked by its "status:in-progress" label,
+so multiple cron ticks can process different issues concurrently.
 """
 
 import argparse
-import fcntl
-import logging
 import os
-import sys
 
 from src.runner import run
-
-logger = logging.getLogger(__name__)
-
-LOCK_FILE = "logs/.run.lock"
 
 
 def main():
@@ -32,20 +28,7 @@ def main():
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
-
-    # File lock prevents overlapping cron runs
-    lock = open(LOCK_FILE, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        logger.info("Another run is in progress, skipping.")
-        sys.exit(0)
-
-    try:
-        run(repo=args.repo, max_parallel=args.max_parallel, dry_run=args.dry_run)
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+    run(repo=args.repo, max_parallel=args.max_parallel, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

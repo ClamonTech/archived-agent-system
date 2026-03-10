@@ -8,11 +8,11 @@ Each cron tick:
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import re
 import subprocess
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -23,7 +23,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_merge_lock = threading.Lock()
+MERGE_LOCK_FILE = REPO_ROOT / "logs" / ".merge.lock"
 
 LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
@@ -79,8 +79,12 @@ def _next_version() -> str:
 
 
 def _merge_and_tag(branch: str, issue_number: int) -> str:
-    """Merge a branch into main, tag it, push. Thread-safe via lock."""
-    with _merge_lock:
+    """Merge a branch into main, tag it, push. File lock safe across processes."""
+    MERGE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(MERGE_LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # blocks until lock is available
+
         _git("fetch origin")
         _git("checkout main")
         _git("pull origin main")
@@ -97,6 +101,9 @@ def _merge_and_tag(branch: str, issue_number: int) -> str:
             pass
 
         return version
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
 
 
 def _extract_branch(agent_output: str) -> str | None:
