@@ -11,10 +11,22 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
+
+_stop_event = threading.Event()
+_current_proc: subprocess.Popen | None = None
+
+
+def _handle_signal(sig, frame):
+    print(f"\n⏹ Received signal {sig}, shutting down after current run...")
+    _stop_event.set()
+    if _current_proc is not None:
+        _current_proc.terminate()
 
 
 def main():
@@ -42,6 +54,9 @@ def main():
     if args.dry_run:
         cmd += ["--dry-run"]
 
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
     print(f"🔁 Agent daemon started — running every {interval_s}s ({interval_s // 60}min)")
     print(f"   repo: {args.repo}")
     if args.agents:
@@ -50,7 +65,9 @@ def main():
         print(f"   issues/tick: {args.issues}")
     print(f"   cmd: {' '.join(cmd)}")
 
-    while True:
+    global _current_proc
+
+    while not _stop_event.is_set():
         now = datetime.now().strftime("%H:%M:%S")
 
         # Pull latest code so agents' fixes to the system itself take effect
@@ -64,16 +81,30 @@ def main():
         except Exception:
             pass
 
+        if _stop_event.is_set():
+            break
+
         print(f"[{now}] Starting run...")
         try:
-            subprocess.run(cmd, timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            print(f"[{now}] ⚠️  Run timed out, will retry next tick")
+            _current_proc = subprocess.Popen(cmd)
+            try:
+                _current_proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                _current_proc.kill()
+                _current_proc.wait()
+                print(f"[{now}] ⚠️  Run timed out, will retry next tick")
         except Exception as e:
             print(f"[{now}] 💥 {e}")
+        finally:
+            _current_proc = None
+
+        if _stop_event.is_set():
+            break
 
         print(f"[{datetime.now().strftime('%H:%M:%S')}] Sleeping {interval_s}s...")
-        time.sleep(interval_s)
+        _stop_event.wait(interval_s)
+
+    print("⏹ Daemon stopped.")
 
 
 if __name__ == "__main__":
