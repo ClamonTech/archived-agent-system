@@ -529,17 +529,7 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     if not auto_merge:
         pr_ok = _create_pr(repo, branch, number, title, default_branch)
         if not pr_ok:
-            try:
-                gh.comment(
-                    repo, number,
-                    f"## 🤖 Agent\n\n⚠️ PR creation failed for branch `{branch}`. "
-                    f"The branch has been pushed and is available for manual review.\n\n{result}",
-                )
-                gh.add_label(repo, number, LABEL_REVIEW)
-            except Exception:
-                pass
-            logger.warning(f"  [pr failed] #{number}: branch {branch} pushed but PR not created; leaving for manual review")
-            return "pr-created"
+            raise RuntimeError(f"PR creation failed for branch `{branch}`")
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"

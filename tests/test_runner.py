@@ -850,8 +850,7 @@ def test_solve_only_pr_mode_applies_needs_review_label():
 
 
 def test_solve_only_pr_mode_create_pr_failure_posts_comment_and_labels():
-    """If _create_pr returns False, _solve_only must post an audit-trail comment,
-    label needs-review, and return 'pr-created' (non-fatal) rather than raising."""
+    """If _create_pr returns False, _solve_only must raise RuntimeError."""
     from pathlib import Path
     from src.runner import _solve_only
 
@@ -862,21 +861,16 @@ def test_solve_only_pr_mode_create_pr_failure_posts_comment_and_labels():
         patch("src.runner.agents.solve_issue", return_value="BRANCH: issue-42/add-feature-z"),
         patch("src.runner._extract_branch", return_value="issue-42/add-feature-z"),
         patch("src.runner._create_pr", return_value=False),
-        patch("src.runner.gh.comment") as mock_comment,
+        patch("src.runner.gh.comment"),
         patch("src.runner.gh.add_label") as mock_label,
         patch("src.runner._log_event"),
     ):
-        result = _solve_only("org/repo", issue, Path("/fake"), auto_merge=False, model="claude-opus-4-6")
+        with pytest.raises(RuntimeError, match="PR creation failed"):
+            _solve_only("org/repo", issue, Path("/fake"), auto_merge=False, model="claude-opus-4-6")
 
-    assert result == "pr-created"
-    # A comment must have been posted warning about the PR failure
-    assert mock_comment.called
-    comment_body = mock_comment.call_args[0][2]
-    assert "⚠️" in comment_body
-    assert "issue-42/add-feature-z" in comment_body
-    # needs-review label must be applied so humans can find the branch
+    # needs-review must NOT be applied when PR creation fails
     label_calls = [c[0][2] for c in mock_label.call_args_list]
-    assert "needs-review" in label_calls
+    assert "needs-review" not in label_calls
 
 
 def test_write_run_summary_pr_created_shown_in_awaiting_review():
