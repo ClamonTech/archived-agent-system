@@ -121,7 +121,7 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
-def _solve_and_merge(repo: str, issue: dict, attempt: int = 1, max_attempts: int = 2):
+def _solve_and_merge(repo: str, issue: dict):
     """Solve an issue, merge the result. Re-solves from scratch on merge conflict."""
     number = issue["number"]
     title = issue["title"]
@@ -159,20 +159,13 @@ def _solve_and_merge(repo: str, issue: dict, attempt: int = 1, max_attempts: int
     try:
         version = _merge_and_tag(branch, number)
     except MergeConflict:
-        # Delete the conflicting branch and re-solve from latest main
+        # Delete the stale branch and re-solve on latest main
+        logger.warning(f"  [conflict] #{number}: re-solving from latest main")
         try:
             _git(f"push origin --delete {branch}")
         except RuntimeError:
             pass
-
-        if attempt < max_attempts:
-            logger.warning(f"  [conflict] #{number}: re-solving from latest main (attempt {attempt + 1})")
-            _solve_and_merge(repo, issue, attempt + 1, max_attempts)
-            return
-
-        gh.comment(repo, number, f"## 🤖 Agent\n\nMerge conflict after {max_attempts} attempts.")
-        gh.add_label(repo, number, LABEL_FAILED)
-        return
+        return _solve_and_merge(repo, issue)
 
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
     gh.add_label(repo, number, LABEL_DONE)
