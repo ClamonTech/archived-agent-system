@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from src import gh, agents
-from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch
+from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -63,15 +63,30 @@ def get_label_names(issue: dict) -> set:
 
 # ── Git operations on the TARGET repo clone ──────────────────────────────────
 
+
+def _clean_git_locks(repo_dir: Path):
+    """Remove stale .lock files left by crashed git processes."""
+    lock_files = list(repo_dir.glob(".git/*.lock")) + list(repo_dir.glob(".git/**/*.lock"))
+    for lock in lock_files:
+        try:
+            age = time.time() - lock.stat().st_mtime
+            if age > 5:  # only remove if older than 5s (not from a live process)
+                lock.unlink()
+                logger.warning(f"  [git cleanup] removed stale lock: {lock.name} (age: {age:.0f}s)")
+        except OSError:
+            pass
+
+
 def _git(args: str, repo_dir: Path) -> str:
-    """Run a git command in the target repo clone."""
-    result = subprocess.run(
-        f"git {args}", shell=True, cwd=str(repo_dir),
-        capture_output=True, text=True, timeout=60,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"git {args} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    """Run a git command on the shared repo clone. Serialized via lock."""
+    with repo_git_lock:
+        result = subprocess.run(
+            f"git {args}", shell=True, cwd=str(repo_dir),
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"git {args} failed: {result.stderr.strip()}")
+        return result.stdout.strip()
 
 
 def _next_version(repo_dir: Path) -> str:
@@ -594,6 +609,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     # Clone/pull the target repo
     repo_dir = ensure_repo_clone(repo)
+    _clean_git_locks(repo_dir)
     default_branch = get_default_branch(repo_dir)
     logger.info(f"Default branch: {default_branch}")
 

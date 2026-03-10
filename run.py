@@ -109,6 +109,7 @@ def main():
     parser.add_argument("--config", default=CONFIG_PATH, help="Path to config.yaml")
     parser.add_argument("--setup", action="store_true", help="Install cron jobs from config")
     parser.add_argument("--max-parallel", type=int, help="Max parallel agents")
+    parser.add_argument("--issues-per-tick", type=int, help="Max issues per tick")
     parser.add_argument("--no-auto-merge", action="store_true", help="Create PRs instead of merging")
     parser.add_argument("--dry-run", action="store_true", help="Preview without running agents")
     args = parser.parse_args()
@@ -156,7 +157,7 @@ def main():
             model=repo_cfg.get("model", "sonnet"),
             agent_timeout=repo_cfg.get("agent_timeout", 600),
             stale_timeout=repo_cfg.get("stale_timeout", 900),
-            issues_per_tick=repo_cfg.get("issues_per_tick", 2),
+            issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 2),
             dry_run=args.dry_run,
         )
 

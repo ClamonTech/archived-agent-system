@@ -11,6 +11,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,10 @@ logger = logging.getLogger(__name__)
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 REPOS_DIR = AGENT_ROOT / "repos"
+
+# Shared lock for git operations on the repo clone (worktree creation, fetch, checkout, etc.)
+# Worktrees themselves are isolated, but operations that touch .git/ must be serialized.
+repo_git_lock = threading.Lock()
 
 # Git identity — reads from env vars, falls back to system git config
 GIT_USER_NAME = os.environ.get("AGENT_GIT_NAME", "")
@@ -101,46 +106,47 @@ def ensure_repo_clone(repo: str) -> Path:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     clone_dir = REPOS_DIR / repo.replace("/", "_")
 
-    if clone_dir.exists():
-        # Fetch first so symbolic-ref resolves correctly
-        fetch_result = subprocess.run(
-            ["git", "fetch", "origin"], cwd=str(clone_dir),
-            capture_output=True, text=True, timeout=60,
-        )
-        if fetch_result.returncode != 0:
-            raise RuntimeError(
-                f"git fetch failed in {clone_dir}\n"
-                f"stdout: {fetch_result.stdout.strip()}\nstderr: {fetch_result.stderr.strip()}"
+    with repo_git_lock:
+        if clone_dir.exists():
+            # Fetch first so symbolic-ref resolves correctly
+            fetch_result = subprocess.run(
+                ["git", "fetch", "origin"], cwd=str(clone_dir),
+                capture_output=True, text=True, timeout=60,
             )
-        default_branch = get_default_branch(clone_dir)
-        for cmd, timeout in [
-            (["git", "checkout", default_branch], 30),
-            (["git", "pull", "origin", default_branch], 60),
-        ]:
-            result = subprocess.run(
-                cmd, cwd=str(clone_dir),
-                capture_output=True, text=True, timeout=timeout,
-            )
-            if result.returncode != 0:
+            if fetch_result.returncode != 0:
                 raise RuntimeError(
-                    f"git command failed in {clone_dir}: {' '.join(cmd)}\n"
-                    f"stdout: {result.stdout.strip()}\nstderr: {result.stderr.strip()}"
+                    f"git fetch failed in {clone_dir}\n"
+                    f"stdout: {fetch_result.stdout.strip()}\nstderr: {fetch_result.stderr.strip()}"
                 )
-        logger.info(f"Updated clone: {clone_dir}")
-    else:
-        subprocess.run(
-            ["git", "clone", f"https://github.com/{repo}.git", str(clone_dir)],
-            capture_output=True, text=True, timeout=120, check=True,
-        )
-        logger.info(f"Cloned {repo} → {clone_dir}")
+            default_branch = get_default_branch(clone_dir)
+            for cmd, timeout in [
+                (["git", "checkout", default_branch], 30),
+                (["git", "pull", "origin", default_branch], 60),
+            ]:
+                result = subprocess.run(
+                    cmd, cwd=str(clone_dir),
+                    capture_output=True, text=True, timeout=timeout,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f"git command failed in {clone_dir}: {' '.join(cmd)}\n"
+                        f"stdout: {result.stdout.strip()}\nstderr: {result.stderr.strip()}"
+                    )
+            logger.info(f"Updated clone: {clone_dir}")
+        else:
+            subprocess.run(
+                ["git", "clone", f"https://github.com/{repo}.git", str(clone_dir)],
+                capture_output=True, text=True, timeout=120, check=True,
+            )
+            logger.info(f"Cloned {repo} → {clone_dir}")
 
-    # Set committer identity if configured
-    if GIT_USER_NAME:
-        subprocess.run(["git", "config", "user.name", GIT_USER_NAME], cwd=str(clone_dir),
-                        capture_output=True, text=True)
-    if GIT_USER_EMAIL:
-        subprocess.run(["git", "config", "user.email", GIT_USER_EMAIL], cwd=str(clone_dir),
-                        capture_output=True, text=True)
+        # Set committer identity if configured
+        if GIT_USER_NAME:
+            subprocess.run(["git", "config", "user.name", GIT_USER_NAME], cwd=str(clone_dir),
+                            capture_output=True, text=True)
+        if GIT_USER_EMAIL:
+            subprocess.run(["git", "config", "user.email", GIT_USER_EMAIL], cwd=str(clone_dir),
+                            capture_output=True, text=True)
 
     return clone_dir
 
@@ -148,10 +154,11 @@ def ensure_repo_clone(repo: str) -> Path:
 def create_worktree(repo_dir: Path, branch: str = "main") -> str:
     """Create a temporary git worktree from a target repo (detached HEAD)."""
     tmpdir = tempfile.mkdtemp(prefix="agent-wt-")
-    subprocess.run(
-        ["git", "worktree", "add", "--detach", tmpdir, branch],
-        cwd=str(repo_dir), capture_output=True, text=True, check=True,
-    )
+    with repo_git_lock:
+        subprocess.run(
+            ["git", "worktree", "add", "--detach", tmpdir, branch],
+            cwd=str(repo_dir), capture_output=True, text=True, check=True,
+        )
     logger.info(f"Created worktree at {tmpdir} from {repo_dir}")
     return tmpdir
 
@@ -159,10 +166,11 @@ def create_worktree(repo_dir: Path, branch: str = "main") -> str:
 def cleanup_worktree(repo_dir: Path, path: str):
     """Remove a git worktree."""
     try:
-        subprocess.run(
-            ["git", "worktree", "remove", path, "--force"],
-            cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
-        )
+        with repo_git_lock:
+            subprocess.run(
+                ["git", "worktree", "remove", path, "--force"],
+                cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
+            )
     except Exception as e:
         logger.warning(f"Failed to clean up worktree {path}: {e}")
 

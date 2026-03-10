@@ -39,4 +39,4 @@ Output [] if the project goal is fully achieved or no PROJECT.md exists.
 
 def plan_next(context: str, model: str = "sonnet") -> str:
     """Planner: analyze project state, return JSON array of follow-up issues."""
-    return ask(context, system_prompt=PLANNER_PROMPT, model=model, timeout=120)
+    return ask(context, system_prompt=PLANNER_PROMPT, model=model, timeout=300)
