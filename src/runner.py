@@ -480,7 +480,7 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         except RuntimeError:
             pass
         solved = _solve_only(repo, issue, repo_dir, True, model, agent_timeout, default_branch)
-        if solved:
+        if isinstance(solved, tuple):
             new_branch, new_result = solved
             return _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
                          default_branch, _conflict_retries + 1)
