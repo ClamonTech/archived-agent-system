@@ -149,6 +149,45 @@ class DiffTooLarge(Exception):
     pass
 
 
+class DiffSuspicious(Exception):
+    pass
+
+
+# Patterns that should never appear in agent-generated diffs
+_SUSPICIOUS_PATTERNS = [
+    # Secrets / keys
+    r'(?i)(AKIA[0-9A-Z]{16})',              # AWS access key
+    r'(?i)(-----BEGIN\s+(RSA|DSA|EC|OPENSSH)\s+PRIVATE\s+KEY-----)',
+    r'(?i)(ghp_[a-zA-Z0-9]{36})',           # GitHub personal access token
+    r'(?i)(sk-[a-zA-Z0-9]{48})',            # OpenAI-style API key
+    r'(?i)(password\s*[:=]\s*["\'][^"\']{8,})',  # Hardcoded passwords
+    # Sensitive file reads
+    r'~/.ssh/',
+    r'~/.gnupg/',
+    r'~/.aws/',
+    r'~/.claude/',
+    r'/etc/shadow',
+    r'/etc/passwd',
+    # Exfiltration
+    r'(?i)(curl|wget|nc|netcat)\s+.*http',
+    r'(?i)os\.environ\b',
+    r'(?i)subprocess.*env',
+]
+
+
+def _scan_diff_for_secrets(branch: str, repo_dir: Path, default_branch: str = "main"):
+    """Scan the diff for secrets, sensitive paths, and exfiltration patterns."""
+    diff = _git(f"diff origin/{default_branch}...origin/{branch}", repo_dir)
+    # Only scan added lines
+    added_lines = [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    added_text = "\n".join(added_lines)
+
+    for pattern in _SUSPICIOUS_PATTERNS:
+        match = re.search(pattern, added_text)
+        if match:
+            raise DiffSuspicious(f"Suspicious content in diff: matched pattern '{pattern}' — '{match.group()[:50]}'")
+
+
 def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
     """Reject branches with suspiciously large diffs."""
     files = _git(f"diff --name-only origin/{default_branch}...origin/{branch}", repo_dir)
@@ -165,6 +204,9 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
         raise DiffTooLarge(f"Touches {file_count} files (max {MAX_CHANGED_FILES})")
     if lines_changed > MAX_CHANGED_LINES:
         raise DiffTooLarge(f"Changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
+
+    # Scan for secrets/suspicious patterns
+    _scan_diff_for_secrets(branch, repo_dir, default_branch)
 
     logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
 

@@ -11,8 +11,8 @@ from src.claude import agent, ask
 
 AGENT_TOOLS = [
     "Read", "Edit", "Write", "Glob", "Grep",
-    "Bash(git:*)", "Bash(python:*)", "Bash(npm:*)",
-    "Bash(make:*)", "Bash(pytest:*)", "Bash(gh:*)",
+    "Bash(git:*)", "Bash(npm:*)",
+    "Bash(make:*)", "Bash(pytest:*)",
     "Bash(node:*)", "Bash(cargo:*)", "Bash(go:*)",
 ]
 
