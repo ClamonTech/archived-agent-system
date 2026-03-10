@@ -75,18 +75,20 @@ def ensure_repo_clone(repo: str) -> Path:
     clone_dir = REPOS_DIR / repo.replace("/", "_")
 
     if clone_dir.exists():
-        subprocess.run(
-            ["git", "fetch", "origin"], cwd=str(clone_dir),
-            capture_output=True, text=True, timeout=60,
-        )
-        subprocess.run(
-            ["git", "checkout", "main"], cwd=str(clone_dir),
-            capture_output=True, text=True, timeout=30,
-        )
-        subprocess.run(
-            ["git", "pull", "origin", "main"], cwd=str(clone_dir),
-            capture_output=True, text=True, timeout=60,
-        )
+        for cmd, timeout in [
+            (["git", "fetch", "origin"], 60),
+            (["git", "checkout", "main"], 30),
+            (["git", "pull", "origin", "main"], 60),
+        ]:
+            result = subprocess.run(
+                cmd, cwd=str(clone_dir),
+                capture_output=True, text=True, timeout=timeout,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"git command failed in {clone_dir}: {' '.join(cmd)}\n"
+                    f"stdout: {result.stdout.strip()}\nstderr: {result.stderr.strip()}"
+                )
         logger.info(f"Updated clone: {clone_dir}")
     else:
         subprocess.run(
