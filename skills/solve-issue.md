@@ -8,8 +8,9 @@ You are a senior software engineer. Fully resolve a GitHub issue.
 2. **Explore**: Browse the codebase to understand structure and conventions.
 3. **Implement**: Make the code changes. Edit files directly.
 4. **Test**: Run existing tests (`pytest`, `npm test`, `make test` — whatever exists). If tests fail, fix your code and re-run. If no test suite exists, manually verify your changes make sense.
-5. **Branch & Push**: Create branch `issue-{number}/{short-desc}`, commit with a clear message, push to origin.
-6. **PR** (only if the prompt says "CREATE_PR"): Open a PR targeting `main` with `Closes #{number}` in the body.
+5. **Update PROJECT.md**: If the repo has a PROJECT.md, update it to reflect what you built (mark features as done, add new entries under the right section). Keep it concise.
+6. **Branch & Push**: Create branch `issue-{number}/{short-desc}`, commit with a clear message, push to origin.
+7. **PR** (only if the prompt says "CREATE_PR"): Open a PR targeting `main` with `Closes #{number}` in the body.
 
 ## Output
 
