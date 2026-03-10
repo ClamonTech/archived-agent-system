@@ -8,6 +8,7 @@ from src.runner import (
     _sort_by_priority,
     _check_diff_size,
     _next_version,
+    plan_and_create_issues,
     DiffTooLarge,
 )
 
@@ -185,3 +186,79 @@ def test_check_diff_size_empty_diff():
         from pathlib import Path
         # 0 files, 0 lines — should be fine
         _check_diff_size("issue-21/branch", Path("/fake"))
+
+
+# ── plan_and_create_issues deduplication ──────────────────────────────────────
+
+def _open_issue(number, title):
+    return {"number": number, "title": title, "labels": []}
+
+
+def _run_plan(open_issues, proposed_issues, slots=10):
+    """Helper: run plan_and_create_issues with mocked dependencies."""
+    from pathlib import Path
+
+    plan_response = proposed_issues  # list of dicts with title/body/priority
+
+    import json as _json
+
+    created = []
+
+    def fake_create_issue(repo, title, body, labels=None):
+        created.append(title)
+        return 99
+
+    with (
+        patch("src.runner.gh.list_open_issues", return_value=open_issues),
+        patch("src.runner.gh.gh", return_value=_json.dumps([])),
+        patch("src.runner._git", return_value=""),
+        patch("src.runner.load_skill", return_value=""),
+        patch("src.runner.agents.plan_next", return_value=_json.dumps(proposed_issues)),
+        patch("src.runner.gh.create_issue", side_effect=fake_create_issue),
+    ):
+        repo_dir = Path("/fake")
+        # Patch PROJECT.md existence
+        with patch("pathlib.Path.exists", return_value=True), \
+             patch("pathlib.Path.read_text", return_value="goal"):
+            plan_and_create_issues("org/repo", repo_dir, max_open_issues=len(open_issues) + slots)
+
+    return created
+
+
+def test_plan_exact_duplicate_not_created():
+    open_issues = [_open_issue(1, "Add logging to runner")]
+    proposed = [{"title": "Add logging to runner", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
+
+
+def test_plan_case_insensitive_duplicate_not_created():
+    open_issues = [_open_issue(1, "Add Logging To Runner")]
+    proposed = [{"title": "add logging to runner", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
+
+
+def test_plan_near_duplicate_above_threshold_not_created():
+    # "Add X" vs "Add X to Y" — high overlap
+    open_issues = [_open_issue(1, "Add rate limiting to the API endpoint")]
+    proposed = [{"title": "Add rate limiting to the API", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == []
+
+
+def test_plan_distinct_title_is_created():
+    open_issues = [_open_issue(1, "Add logging to runner")]
+    proposed = [{"title": "Implement retry backoff strategy", "body": "body", "priority": "medium"}]
+    created = _run_plan(open_issues, proposed)
+    assert created == ["Implement retry backoff strategy"]
+
+
+def test_plan_mixed_dedup_and_new():
+    open_issues = [_open_issue(1, "Add logging to runner")]
+    proposed = [
+        {"title": "Add logging to runner", "body": "", "priority": "low"},
+        {"title": "Implement health checks", "body": "", "priority": "medium"},
+    ]
+    created = _run_plan(open_issues, proposed)
+    assert created == ["Implement health checks"]
