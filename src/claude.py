@@ -7,6 +7,7 @@ Agents run in git worktrees of the TARGET repo (not the agent-system repo).
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -282,11 +283,14 @@ def agent(
     cwd: str | None = None, timeout: int = 600,
     max_budget_usd: float | None = None, model: str | None = None,
     repo: str | None = None, log_path: Path | None = None,
+    structured: bool = False,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
     repo="owner/name" runs the agent in a worktree of that repo.
     cwd= overrides and runs in a specific directory instead.
+    structured=True uses --output-format json and returns the model text extracted
+    from the JSON envelope (suitable for further JSON parsing by the caller).
     """
     parts = []
     if skill:
@@ -294,7 +298,8 @@ def agent(
     parts.append(prompt)
     full_prompt = "\n\n---\n\n".join(parts)
 
-    cmd = ["claude", "-p", "--output-format", "text"]
+    output_format = "json" if structured else "text"
+    cmd = ["claude", "-p", "--output-format", output_format]
     cmd.extend(["--append-system-prompt", GLOBAL_RULES])
     if model:
         cmd.extend(["--model", model])
@@ -340,4 +345,10 @@ def agent(
 
     if result.returncode != 0:
         raise RuntimeError(f"Claude agent failed (exit {result.returncode}): {result.stderr.strip()}")
+    if structured:
+        try:
+            envelope = json.loads(result.stdout)
+            return envelope["result"]
+        except (json.JSONDecodeError, KeyError) as exc:
+            raise RuntimeError(f"Claude agent returned unexpected JSON envelope: {exc}\nOutput: {result.stdout[:300]}") from exc
     return result.stdout.strip()

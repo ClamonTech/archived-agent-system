@@ -39,6 +39,7 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
             model=model,
             repo=repo,
             log_path=log_path,
+            structured=True,
         )
     except RuntimeError as e:
         msg = str(e).lower()

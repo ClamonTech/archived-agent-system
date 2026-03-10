@@ -7,6 +7,7 @@ import subprocess
 
 from src.runner import (
     _extract_branch,
+    _parse_solve_response,
     _extract_issue_from_pr,
     _sort_by_priority,
     _check_diff_size,
@@ -77,6 +78,61 @@ def test_extract_branch_no_branch_line_returns_none():
 def test_extract_branch_null_returns_none():
     output = "BRANCH: NULL"
     assert _extract_branch(output) is None
+
+
+# ── _parse_solve_response ─────────────────────────────────────────────────────
+
+def test_parse_solve_response_branch_pushed():
+    raw = '{"outcome": "branch_pushed", "branch": "issue-7/fix-login", "summary": "Fixed it.", "files_changed": ["src/auth.py"]}'
+    d = _parse_solve_response(raw)
+    assert d["outcome"] == "branch_pushed"
+    assert d["branch"] == "issue-7/fix-login"
+    assert d["summary"] == "Fixed it."
+    assert d["files_changed"] == ["src/auth.py"]
+
+
+def test_parse_solve_response_no_code():
+    raw = '{"outcome": "no_code", "summary": "Already resolved."}'
+    d = _parse_solve_response(raw)
+    assert d["outcome"] == "no_code"
+
+
+def test_parse_solve_response_needs_info():
+    raw = '{"outcome": "needs_info", "summary": "Missing reproduction steps."}'
+    d = _parse_solve_response(raw)
+    assert d["outcome"] == "needs_info"
+
+
+def test_parse_solve_response_failed():
+    raw = '{"outcome": "failed", "summary": "Tests still failing."}'
+    d = _parse_solve_response(raw)
+    assert d["outcome"] == "failed"
+
+
+def test_parse_solve_response_strips_code_fence():
+    raw = '```json\n{"outcome": "no_code", "summary": "Done."}\n```'
+    d = _parse_solve_response(raw)
+    assert d["outcome"] == "no_code"
+
+
+def test_parse_solve_response_invalid_json_raises():
+    with pytest.raises(ValueError, match="not valid JSON"):
+        _parse_solve_response("BRANCH: issue-1/foo")
+
+
+def test_parse_solve_response_invalid_outcome_raises():
+    with pytest.raises(ValueError, match="Invalid outcome"):
+        _parse_solve_response('{"outcome": "unknown", "summary": "x"}')
+
+
+def test_parse_solve_response_branch_pushed_missing_branch_raises():
+    with pytest.raises(ValueError, match="Invalid or missing branch"):
+        _parse_solve_response('{"outcome": "branch_pushed", "summary": "done"}')
+
+
+def test_parse_solve_response_branch_pushed_no_slash_raises():
+    with pytest.raises(ValueError, match="Invalid or missing branch"):
+        _parse_solve_response('{"outcome": "branch_pushed", "branch": "noslash", "summary": "done"}')
 
 
 # ── _sort_by_priority ─────────────────────────────────────────────────────────
@@ -903,6 +959,9 @@ def test_merge_issue_conflict_resolves_string_outcome_returns_none(string_outcom
 
 # ── PR mode label ─────────────────────────────────────────────────────────────
 
+_BRANCH_JSON = '{"outcome": "branch_pushed", "branch": "issue-42/add-feature-z", "summary": "Added feature Z."}'
+
+
 def test_solve_only_pr_mode_applies_needs_review_label():
     """In PR mode (auto_merge=False), _solve_only must apply needs-review, not status:done."""
     from pathlib import Path
@@ -913,8 +972,7 @@ def test_solve_only_pr_mode_applies_needs_review_label():
 
     with (
         patch("src.runner._build_issue_prompt", return_value="prompt"),
-        patch("src.runner.agents.solve_issue", return_value="BRANCH: issue-42/add-feature-z"),
-        patch("src.runner._extract_branch", return_value="issue-42/add-feature-z"),
+        patch("src.runner.agents.solve_issue", return_value=_BRANCH_JSON),
         patch("src.runner._create_pr"),
         patch("src.runner.gh.comment"),
         patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
@@ -937,8 +995,7 @@ def test_solve_only_pr_mode_create_pr_failure_posts_comment_and_labels():
 
     with (
         patch("src.runner._build_issue_prompt", return_value="prompt"),
-        patch("src.runner.agents.solve_issue", return_value="BRANCH: issue-42/add-feature-z"),
-        patch("src.runner._extract_branch", return_value="issue-42/add-feature-z"),
+        patch("src.runner.agents.solve_issue", return_value=_BRANCH_JSON),
         patch("src.runner._create_pr", return_value=False),
         patch("src.runner.gh.comment"),
         patch("src.runner.gh.add_label") as mock_label,

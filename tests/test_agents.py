@@ -8,7 +8,7 @@ from src.agents import solve_issue, plan_next, AGENT_TOOLS, PLANNER_PROMPT, Clau
 
 
 def test_solve_issue_calls_agent_with_correct_args():
-    with patch("src.agents.agent", return_value="BRANCH: issue-1/test") as mock_agent:
+    with patch("src.agents.agent", return_value='{"outcome":"branch_pushed","branch":"issue-1/test","summary":"done"}') as mock_agent:
         result = solve_issue("fix the bug", repo="owner/repo")
         mock_agent.assert_called_once_with(
             prompt="fix the bug",
@@ -18,8 +18,9 @@ def test_solve_issue_calls_agent_with_correct_args():
             model="sonnet",
             repo="owner/repo",
             log_path=None,
+            structured=True,
         )
-        assert result == "BRANCH: issue-1/test"
+        assert result == '{"outcome":"branch_pushed","branch":"issue-1/test","summary":"done"}'
 
 
 def test_solve_issue_create_pr_appends_line():
@@ -49,6 +50,7 @@ def test_solve_issue_custom_model_and_timeout():
             model="opus",
             repo="owner/repo",
             log_path=Path("/tmp/log.txt"),
+            structured=True,
         )
 
 

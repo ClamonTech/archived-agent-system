@@ -482,6 +482,40 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
+_VALID_OUTCOMES = {"branch_pushed", "no_code", "needs_info", "failed"}
+
+
+def _parse_solve_response(raw: str) -> dict:
+    """Parse and validate the JSON response from the solve-issue agent.
+
+    Expected schema:
+      outcome: "branch_pushed" | "no_code" | "needs_info" | "failed"
+      branch:  git branch name (required when outcome == "branch_pushed")
+      summary: human-readable summary (optional)
+      files_changed: list of paths (optional)
+    """
+    text = raw.strip()
+    # Strip markdown code fences the model might wrap around JSON
+    if text.startswith("```"):
+        lines = text.splitlines()
+        end = len(lines) - 1 if lines[-1].strip() == "```" else len(lines)
+        text = "\n".join(lines[1:end])
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Agent output is not valid JSON: {exc}\nOutput: {raw[:300]}") from exc
+    outcome = data.get("outcome", "")
+    if outcome not in _VALID_OUTCOMES:
+        raise ValueError(
+            f"Invalid outcome {outcome!r}. Expected one of {_VALID_OUTCOMES}. Output: {raw[:300]}"
+        )
+    if outcome == "branch_pushed":
+        branch = data.get("branch", "")
+        if not branch or not re.match(r'^[a-zA-Z0-9._/\-]+$', branch) or "/" not in branch:
+            raise ValueError(f"Invalid or missing branch name {branch!r} in agent response")
+    return data
+
+
 def _prune_stale_remote_branches(repo_dir: Path, default_branch: str = "main", repo: str = ""):
     """Delete remote issue-* branches that are fully merged into default_branch,
     and branches for issues marked status:abandoned."""
@@ -751,27 +785,34 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 
     _log_event(repo, "agent_started", {"number": number, "title": title})
     prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs, rules=rules)
-    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
-                                timeout=agent_timeout, log_path=log_path)
-    result_upper = result.upper()
+    raw = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
+                             timeout=agent_timeout, log_path=log_path)
 
-    if "NEEDS_INFO" in result_upper:
-        gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{result}")
+    try:
+        parsed = _parse_solve_response(raw)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+    outcome = parsed["outcome"]
+    summary = parsed.get("summary") or raw
+
+    if outcome == "needs_info":
+        gh.comment(repo, number, f"## 🤖 Agent\n\nNeeds clarification:\n\n{summary}")
         gh.add_label(repo, number, LABEL_ABANDONED)
         return "abandoned"
 
-    if "NO_CODE:" in result_upper:
-        gh.comment(repo, number, f"## 🤖 Agent\n\nCompleted (no code changes needed):\n\n{result}")
+    if outcome == "no_code":
+        gh.comment(repo, number, f"## 🤖 Agent\n\nCompleted (no code changes needed):\n\n{summary}")
         gh.add_label(repo, number, LABEL_DONE)
         gh.close_issue(repo, number)
         logger.info(f"  [no-code done] #{number}")
         return "no-code"
 
-    branch = _extract_branch(result) or _find_branch(number, repo_dir)
+    if outcome == "failed":
+        raise RuntimeError(f"Agent reported failure: {summary}")
 
-    if not branch:
-        # No branch pushed — let process_issue handle retry
-        raise RuntimeError(f"Agent did not push a branch. Output: {result[-200:]}")
+    # outcome == "branch_pushed"
+    branch = parsed["branch"]
 
     _log_event(repo, "branch_pushed", {"number": number, "branch": branch})
 
@@ -779,12 +820,12 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
         pr_ok = _create_pr(repo, branch, number, title, default_branch)
         if not pr_ok:
             raise RuntimeError(f"PR creation failed for branch `{branch}`")
-        gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
+        gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{summary}")
         gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"
 
     # Caller will merge sequentially
-    return (branch, result)
+    return (branch, raw)
 
 
 def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,

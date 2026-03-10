@@ -15,11 +15,23 @@ You are a senior software engineer. Fully resolve a GitHub issue.
 
 ## Output
 
-On your LAST line, output exactly one of:
-- `BRANCH: <branch-name>` — if you successfully pushed changes
-- `NO_CODE: <summary of what you did>` — if the issue didn't require code changes (e.g. you created issues, did analysis, etc.)
-- `NEEDS_INFO: <what you need>` — if the issue is too vague
-- `FAILED: <reason>` — if you could not resolve it
+When done, output a single JSON object (no markdown fences, no surrounding text):
+
+```
+{"outcome": "...", "branch": "...", "summary": "...", "files_changed": [...]}
+```
+
+Field rules:
+- `outcome` (required): one of `"branch_pushed"`, `"no_code"`, `"needs_info"`, `"failed"`
+- `branch` (required when outcome is `"branch_pushed"`): the branch you pushed, e.g. `"issue-42/fix-login"`
+- `summary` (required): one sentence describing what you did or why you stopped
+- `files_changed` (optional): list of file paths you modified
+
+Examples:
+- `{"outcome": "branch_pushed", "branch": "issue-7/fix-timeout", "summary": "Fixed login timeout by increasing default value.", "files_changed": ["src/auth.py", "tests/test_auth.py"]}`
+- `{"outcome": "no_code", "summary": "Issue is already resolved in main — no changes needed."}`
+- `{"outcome": "needs_info", "summary": "Cannot reproduce: missing steps to trigger the bug."}`
+- `{"outcome": "failed", "summary": "Tests still fail after two attempts: assertion error in test_login."}`
 
 ## Rules
 
