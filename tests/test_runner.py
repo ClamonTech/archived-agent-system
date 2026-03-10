@@ -351,6 +351,17 @@ def test_check_health_creates_autofix_for_failed_outcome():
     assert "Add feature X" in title_arg
 
 
+def test_check_health_skips_fix_of_fix_for_autofix_issue():
+    outcomes = [{"number": 59, "title": "Fix: #57 failed — Some bug", "outcome": "failed",
+                 "reason": "test error", "labels": ["autofix", "priority:high"]}]
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.create_issue") as mock_create,
+    ):
+        _check_health("org/repo", outcomes)
+    mock_create.assert_not_called()
+
+
 def test_check_health_skips_when_autofix_already_exists():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     existing_title = "Fix: #10 failed — Add feature X"
