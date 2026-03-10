@@ -104,3 +104,15 @@ def test_rules_wrong_type_raises():
     raw = {"repos": [{"repo": "owner/repo", "rules": 123}]}
     with pytest.raises(ValueError, match="rules"):
         validate_config(raw)
+
+
+def test_limits_field_accepted():
+    raw = {"repos": [{"repo": "owner/repo", "limits": {"max_changed_files": 50, "max_retries": 5}}]}
+    result = validate_config(raw)
+    assert result["repos"][0]["limits"] == {"max_changed_files": 50, "max_retries": 5}
+
+
+def test_limits_wrong_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "limits": "fast"}]}
+    with pytest.raises(ValueError, match="limits"):
+        validate_config(raw)

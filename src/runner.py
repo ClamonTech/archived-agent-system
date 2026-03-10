@@ -258,7 +258,9 @@ def _review_suspicious_diff(diff_text: str, flags: list[str], issue_title: str, 
         return False  # fail closed
 
 
-def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
+def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main",
+                     max_changed_files: int = MAX_CHANGED_FILES,
+                     max_changed_lines: int = MAX_CHANGED_LINES):
     """Reject branches with suspiciously large diffs."""
     files = _git(f"diff --name-only origin/{default_branch}...origin/{branch}", repo_dir)
     file_count = len(files.strip().splitlines()) if files.strip() else 0
@@ -270,10 +272,10 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
         if "insertion" in part or "deletion" in part:
             lines_changed += int(part.split()[0])
 
-    if file_count > MAX_CHANGED_FILES:
-        raise DiffTooLarge(f"Touches {file_count} files (max {MAX_CHANGED_FILES})")
-    if lines_changed > MAX_CHANGED_LINES:
-        raise DiffTooLarge(f"Changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
+    if file_count > max_changed_files:
+        raise DiffTooLarge(f"Touches {file_count} files (max {max_changed_files})")
+    if lines_changed > max_changed_lines:
+        raise DiffTooLarge(f"Changes {lines_changed} lines (max {max_changed_lines})")
 
     # Two-tier security scan
     hard_rejects, soft_flags = _scan_diff(branch, repo_dir, default_branch)
@@ -294,7 +296,7 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main"):
     logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
 
 
-def _run_smoke_tests(repo_dir: Path) -> bool:
+def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
     """Run tests on main after merge. Returns True if passed (or no tests exist)."""
     runners = [
         ("python3 -m pytest --tb=short -q", ["pytest.ini", "tests"]),
@@ -311,10 +313,10 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
             try:
                 result = subprocess.run(
                     cmd, shell=True, cwd=str(repo_dir),
-                    capture_output=True, text=True, timeout=120,
+                    capture_output=True, text=True, timeout=smoke_test_timeout,
                 )
             except subprocess.TimeoutExpired:
-                logger.error(f"  [smoke test TIMEOUT] {cmd} exceeded 120s")
+                logger.error(f"  [smoke test TIMEOUT] {cmd} exceeded {smoke_test_timeout}s")
                 return False
             if result.returncode != 0:
                 logger.error(f"  [smoke test FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
@@ -326,10 +328,13 @@ def _run_smoke_tests(repo_dir: Path) -> bool:
     return True
 
 
-def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main") -> str:
+def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main",
+                  max_changed_files: int = MAX_CHANGED_FILES,
+                  max_changed_lines: int = MAX_CHANGED_LINES,
+                  smoke_test_timeout: int = 120) -> str:
     """Merge branch into default branch, run smoke tests, tag, push. Auto-reverts on test failure."""
     _git("fetch origin", repo_dir)
-    _check_diff_size(branch, repo_dir, default_branch)
+    _check_diff_size(branch, repo_dir, default_branch, max_changed_files, max_changed_lines)
 
     _git(f"checkout {default_branch}", repo_dir)
     _git(f"pull origin {default_branch}", repo_dir)
@@ -345,7 +350,7 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
         raise MergeConflict(f"Merge conflict on {branch}") from e
 
     # Post-merge smoke test
-    if not _run_smoke_tests(repo_dir):
+    if not _run_smoke_tests(repo_dir, smoke_test_timeout):
         logger.warning(f"  [reverting] #{issue_number}: smoke tests failed after merge")
         _git("reset --hard HEAD~1", repo_dir)
         raise RuntimeError(f"Smoke tests failed after merging {branch} — reverted")
@@ -778,7 +783,10 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
 def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  repo_dir: Path, model: str, agent_timeout: int,
                  default_branch: str = "main", _conflict_retries: int = 0,
-                 rules: str = "") -> str | None:
+                 rules: str = "",
+                 max_changed_files: int = MAX_CHANGED_FILES,
+                 max_changed_lines: int = MAX_CHANGED_LINES,
+                 smoke_test_timeout: int = 120) -> str | None:
     """Merge a solved branch into default_branch. Must be called from the main thread only.
     Returns the branch name on success, or None."""
     if _conflict_retries >= 3:
@@ -787,7 +795,8 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
     number = issue["number"]
 
     try:
-        version = _merge_branch(branch, number, repo_dir, default_branch)
+        version = _merge_branch(branch, number, repo_dir, default_branch,
+                                max_changed_files, max_changed_lines, smoke_test_timeout)
     except DiffTooLarge as e:
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except DiffSuspicious:
@@ -802,7 +811,9 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         if isinstance(solved, tuple):
             new_branch, new_result = solved
             return _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
-                         default_branch, _conflict_retries + 1, rules=rules)
+                         default_branch, _conflict_retries + 1, rules=rules,
+                         max_changed_files=max_changed_files, max_changed_lines=max_changed_lines,
+                         smoke_test_timeout=smoke_test_timeout)
         return None
 
     _log_event(repo, "issue_merged", {"number": number, "branch": branch, "version": version})
@@ -841,7 +852,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
                    agent_timeout: int = 600, default_branch: str = "main",
                    open_prs: list[dict] | None = None,
-                   rules: str = "") -> tuple[str, str] | str | None:
+                   rules: str = "",
+                   max_retries: int = MAX_RETRIES) -> tuple[str, str] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
     and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
     for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
@@ -877,15 +889,15 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     except Exception as e:
         failures = _count_failures(repo, number) + 1
         stuck = _detect_stuck_agent(log_path)
-        logger.error(f"  [error] #{number} (attempt {failures}/{MAX_RETRIES}): {e}"
+        logger.error(f"  [error] #{number} (attempt {failures}/{max_retries}): {e}"
                      + (" [STUCK LOOP DETECTED]" if stuck else ""))
         _log_event(repo, "issue_failed", {"number": number, "attempt": failures,
                                           "reason": str(e), "stuck": stuck})
         tail = _read_log_tail(log_path)
-        comment = f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{MAX_RETRIES}): {e}"
+        comment = f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{max_retries}): {e}"
         if stuck:
             comment += "\n\n⚠️ **Stuck loop detected** — agent appeared to repeat the same actions without progress."
-            failures = MAX_RETRIES  # abandon immediately, retrying won't help
+            failures = max_retries  # abandon immediately, retrying won't help
         if tail:
             comment += f"\n\n**Agent output tail:**\n```\n{tail}\n```"
         try:
@@ -893,9 +905,9 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         except Exception:
             pass
 
-        if failures >= MAX_RETRIES:
+        if failures >= max_retries:
             gh.add_label(repo, number, LABEL_ABANDONED)
-            logger.warning(f"  [abandoned] #{number} after {MAX_RETRIES} failures")
+            logger.warning(f"  [abandoned] #{number} after {max_retries} failures")
             try:
                 _append_lesson(repo, number, issue["title"], "failed → abandoned",
                                f"- Blocker: {str(e)[:200]}")
@@ -1409,12 +1421,20 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False,
-        max_issues_created: int = 0, rules: str = ""):
+        max_issues_created: int = 0, rules: str = "",
+        limits: dict | None = None):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
     planned_issues: list[dict] = []
     reverted_count = 0
+
+    _limits = limits or {}
+    _max_retries = _limits.get("max_retries", MAX_RETRIES)
+    _max_changed_files = _limits.get("max_changed_files", MAX_CHANGED_FILES)
+    _max_changed_lines = _limits.get("max_changed_lines", MAX_CHANGED_LINES)
+    _smoke_test_timeout = _limits.get("smoke_test_timeout", 120)
+
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
     _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge})
@@ -1497,7 +1517,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries): i
                 for i in to_solve
             }
             for f in as_completed(futs):
@@ -1519,7 +1539,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
             try:
-                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules)
+                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules,
+                                       max_changed_files=_max_changed_files, max_changed_lines=_max_changed_lines,
+                                       smoke_test_timeout=_smoke_test_timeout)
                 outcome: dict = {"number": issue["number"], "title": issue["title"], "outcome": "solved"}
                 if version:
                     outcome["version"] = version
@@ -1544,9 +1566,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Merge failed: {e}")
                 except Exception:
                     pass
-                if failures >= MAX_RETRIES:
+                if failures >= _max_retries:
                     gh.add_label(repo, number, LABEL_ABANDONED)
-                    logger.warning(f"  [abandoned] #{number} after {MAX_RETRIES} failures")
+                    logger.warning(f"  [abandoned] #{number} after {_max_retries} failures")
                 else:
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")
