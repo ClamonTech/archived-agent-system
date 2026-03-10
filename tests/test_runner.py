@@ -618,6 +618,41 @@ def test_prune_stale_remote_branches_no_remote_branches():
         assert "push origin --delete" not in call[0][0]
 
 
+def test_prune_stale_remote_branches_deletes_abandoned():
+    from pathlib import Path
+
+    ls_remote_output = (
+        "abc123\trefs/heads/issue-20/old-work\n"
+        "def456\trefs/heads/issue-21/in-progress\n"
+    )
+    # Neither branch is merged into main
+    merged_output = "  origin/main\n"
+
+    git_calls = []
+
+    def fake_git(args, repo_dir):
+        git_calls.append(args)
+        if "ls-remote" in args:
+            return ls_remote_output
+        if "branch -r --merged" in args:
+            return merged_output
+        return ""
+
+    abandoned_issues = [{"number": 20, "title": "Old work", "labels": [{"name": "status:abandoned"}]}]
+
+    with (
+        patch("src.runner._git", side_effect=fake_git),
+        patch("src.runner.gh.list_open_issues", return_value=abandoned_issues),
+    ):
+        _prune_stale_remote_branches(Path("/fake"), "main", "org/repo")
+
+    delete_calls = [c for c in git_calls if "push origin --delete" in c]
+    assert len(delete_calls) == 1
+    assert "issue-20/old-work" in delete_calls[0]
+    # In-progress branch must NOT be deleted
+    assert not any("issue-21/in-progress" in c for c in delete_calls)
+
+
 def test_prune_stale_remote_branches_skips_invalid_branch_names():
     from pathlib import Path
 

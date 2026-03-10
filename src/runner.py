@@ -309,8 +309,9 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
-def _prune_stale_remote_branches(repo_dir: Path, default_branch: str = "main"):
-    """Delete remote issue-* branches that are fully merged into default_branch."""
+def _prune_stale_remote_branches(repo_dir: Path, default_branch: str = "main", repo: str = ""):
+    """Delete remote issue-* branches that are fully merged into default_branch,
+    and branches for issues marked status:abandoned."""
     import shlex
 
     try:
@@ -337,14 +338,34 @@ def _prune_stale_remote_branches(repo_dir: Path, default_branch: str = "main"):
         return
 
     merged = {line.strip().removeprefix("origin/") for line in merged_raw.splitlines() if line.strip()}
-    to_delete = [b for b in remote_branches if b in merged]
+    to_delete = set(b for b in remote_branches if b in merged)
 
     pruned = 0
     for branch in to_delete:
         try:
             _git(f"push origin --delete {shlex.quote(branch)}", repo_dir)
+            logger.info(f"  [prune] deleted merged branch: {branch}")
             pruned += 1
         except RuntimeError:
+            pass
+
+    # Second pass: delete branches for open issues marked status:abandoned
+    if repo:
+        try:
+            abandoned_issues = gh.list_open_issues(repo, label=LABEL_ABANDONED)
+            abandoned_numbers = {i["number"] for i in abandoned_issues}
+            for branch in remote_branches:
+                if branch in to_delete:
+                    continue
+                m = re.match(r'^issue-(\d+)/', branch)
+                if m and int(m.group(1)) in abandoned_numbers:
+                    try:
+                        _git(f"push origin --delete {shlex.quote(branch)}", repo_dir)
+                        logger.info(f"  [prune] deleted abandoned branch: {branch}")
+                        pruned += 1
+                    except RuntimeError:
+                        pass
+        except Exception:
             pass
 
     if pruned:
@@ -943,7 +964,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     default_branch = get_default_branch(repo_dir)
     logger.info(f"Default branch: {default_branch}")
 
-    _prune_stale_remote_branches(repo_dir, default_branch)
+    _prune_stale_remote_branches(repo_dir, default_branch, repo)
 
     ensure_labels(repo)
 
