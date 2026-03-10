@@ -1,7 +1,7 @@
 """
 Agent definitions:
-  solve_issue() — implement and push a branch
-  plan_next()   — look at project state, create follow-up issues
+  solve_issue() — implement and push a branch (runs in target repo worktree)
+  plan_next()   — analyze project state, output follow-up issues
 """
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ AGENT_TOOLS = [
     "Read", "Edit", "Write", "Glob", "Grep",
     "Bash(git:*)", "Bash(python:*)", "Bash(npm:*)",
     "Bash(make:*)", "Bash(pytest:*)", "Bash(gh:*)",
+    "Bash(node:*)", "Bash(cargo:*)", "Bash(go:*)",
 ]
 
 
-def solve_issue(issue_context: str, create_pr: bool = False, model: str = "sonnet") -> str:
-    """Single agent: implement, test, push branch. Optionally create PR."""
+def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
+                model: str = "sonnet") -> str:
+    """Single agent: implement, test, push branch in the TARGET repo."""
     if create_pr:
         issue_context += "\n\nCREATE_PR: Yes — create a pull request targeting main."
     return agent(
@@ -24,14 +26,14 @@ def solve_issue(issue_context: str, create_pr: bool = False, model: str = "sonne
         allowed_tools=AGENT_TOOLS,
         timeout=600,
         model=model,
-        use_worktree=True,
+        repo=repo,
     )
 
 
 PLANNER_PROMPT = """\
 You are a technical project planner. Analyze the project state and output
 ONLY a JSON array of follow-up issues. No markdown fences, no explanation.
-Output [] if the project goal is fully achieved.
+Output [] if the project goal is fully achieved or no PROJECT.md exists.
 """
 
 

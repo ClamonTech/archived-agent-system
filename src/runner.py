@@ -1,15 +1,16 @@
 """
-Runner — autonomous agent loop.
+Runner — autonomous agent loop for any target repository.
 
 Each cron tick:
-  1. Find open issues without a status label
-  2. For each issue: agent implements + pushes a branch
-  3. Auto-merge mode: merge to main, tag a release, close issue
-     PR-only mode: create a PR, leave for human review
-  4. Plan next: look at project state, create follow-up issues
+  1. Clone/pull the target repo
+  2. Find open issues without a status label (sorted by priority)
+  3. For each issue: agent implements in a worktree of the TARGET repo
+  4. Merge to main, tag, run smoke tests (auto-revert on failure)
+  5. Plan next: read PROJECT.md + actual code, create follow-up issues
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -19,12 +20,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from src import gh, agents
-from src.claude import ask, load_skill
+from src.claude import ask, load_skill, ensure_repo_clone
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 LABEL_IN_PROGRESS = "status:in-progress"
 LABEL_DONE = "status:done"
@@ -32,6 +31,11 @@ LABEL_FAILED = "status:needs-human"
 
 ALL_STATUS_LABELS = {LABEL_IN_PROGRESS, LABEL_DONE, LABEL_FAILED}
 
+MAX_CHANGED_FILES = 20
+MAX_CHANGED_LINES = 2000
+
+
+# ── Labels ───────────────────────────────────────────────────────────────────
 
 def ensure_labels(repo: str):
     existing = gh.gh(f"label list --repo {repo} --json name --limit 100")
@@ -52,21 +56,22 @@ def get_label_names(issue: dict) -> set:
     return {l["name"] for l in issue.get("labels", [])}
 
 
-def _git(args: str) -> str:
-    """Run a git command in the repo root."""
+# ── Git operations on the TARGET repo clone ──────────────────────────────────
+
+def _git(args: str, repo_dir: Path) -> str:
+    """Run a git command in the target repo clone."""
     result = subprocess.run(
-        f"git {args}", shell=True, cwd=str(REPO_ROOT),
-        capture_output=True, text=True, timeout=30,
+        f"git {args}", shell=True, cwd=str(repo_dir),
+        capture_output=True, text=True, timeout=60,
     )
     if result.returncode != 0:
         raise RuntimeError(f"git {args} failed: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
-def _next_version() -> str:
-    """Get the next version tag (v1, v2, v3, ...)."""
+def _next_version(repo_dir: Path) -> str:
     try:
-        tags = _git("tag -l v*")
+        tags = _git("tag -l v*", repo_dir)
     except RuntimeError:
         tags = ""
     if not tags:
@@ -87,21 +92,12 @@ class DiffTooLarge(Exception):
     pass
 
 
-MAX_CHANGED_FILES = 20
-MAX_CHANGED_LINES = 2000
-
-
-def _check_diff_size(branch: str):
+def _check_diff_size(branch: str, repo_dir: Path):
     """Reject branches with suspiciously large diffs."""
-    _git("fetch origin")
-
-    # Count changed files
-    files = _git(f"diff --name-only origin/main...origin/{branch}")
+    files = _git(f"diff --name-only origin/main...origin/{branch}", repo_dir)
     file_count = len(files.strip().splitlines()) if files.strip() else 0
 
-    # Count changed lines
-    stat = _git(f"diff --shortstat origin/main...origin/{branch}")
-    # stat looks like: "5 files changed, 120 insertions(+), 30 deletions(-)"
+    stat = _git(f"diff --shortstat origin/main...origin/{branch}", repo_dir)
     lines_changed = 0
     for part in stat.split(","):
         part = part.strip()
@@ -109,37 +105,70 @@ def _check_diff_size(branch: str):
             lines_changed += int(part.split()[0])
 
     if file_count > MAX_CHANGED_FILES:
-        raise DiffTooLarge(
-            f"Branch {branch} touches {file_count} files (max {MAX_CHANGED_FILES})")
+        raise DiffTooLarge(f"Touches {file_count} files (max {MAX_CHANGED_FILES})")
     if lines_changed > MAX_CHANGED_LINES:
-        raise DiffTooLarge(
-            f"Branch {branch} changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
+        raise DiffTooLarge(f"Changes {lines_changed} lines (max {MAX_CHANGED_LINES})")
 
     logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
 
 
-def _merge_and_tag(branch: str, issue_number: int) -> str:
-    """Merge a branch into main, tag it, push. Never force-pushes."""
-    _check_diff_size(branch)
+def _run_smoke_tests(repo_dir: Path) -> bool:
+    """Run tests on main after merge. Returns True if passed (or no tests exist)."""
+    # Detect test runner
+    for cmd, check_file in [
+        ("python3 -m pytest --tb=short -q", "pytest.ini"),
+        ("python3 -m pytest --tb=short -q", "tests"),
+        ("npm test", "package.json"),
+        ("make test", "Makefile"),
+        ("cargo test", "Cargo.toml"),
+        ("go test ./...", "go.mod"),
+    ]:
+        check_path = repo_dir / check_file
+        if check_path.exists():
+            logger.info(f"  [smoke test] running: {cmd}")
+            result = subprocess.run(
+                cmd, shell=True, cwd=str(repo_dir),
+                capture_output=True, text=True, timeout=120,
+            )
+            if result.returncode != 0:
+                logger.error(f"  [smoke test FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
+                return False
+            logger.info(f"  [smoke test passed]")
+            return True
 
-    _git("checkout main")
-    _git("pull origin main")
+    logger.info(f"  [smoke test] no test runner found, skipping")
+    return True
+
+
+def _merge_and_tag(branch: str, issue_number: int, repo_dir: Path) -> str:
+    """Merge branch into main, run smoke tests, tag, push. Auto-reverts on test failure."""
+    _git("fetch origin", repo_dir)
+    _check_diff_size(branch, repo_dir)
+
+    _git("checkout main", repo_dir)
+    _git("pull origin main", repo_dir)
 
     try:
-        _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'")
+        _git(f"merge origin/{branch} --no-ff -m '🔀 merge {branch} (closes #{issue_number})'", repo_dir)
     except RuntimeError as e:
         try:
-            _git("merge --abort")
+            _git("merge --abort", repo_dir)
         except RuntimeError:
             pass
         raise MergeConflict(f"Merge conflict on {branch}") from e
 
-    version = _next_version()
-    _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'")
-    _git(f"push origin main {version}")
+    # Post-merge smoke test
+    if not _run_smoke_tests(repo_dir):
+        logger.warning(f"  [reverting] #{issue_number}: smoke tests failed after merge")
+        _git("reset --hard HEAD~1", repo_dir)
+        raise RuntimeError(f"Smoke tests failed after merging {branch} — reverted")
+
+    version = _next_version(repo_dir)
+    _git(f"tag -a {version} -m 'Issue #{issue_number}: {branch}'", repo_dir)
+    _git(f"push origin main {version}", repo_dir)
 
     try:
-        _git(f"push origin --delete {branch}")
+        _git(f"push origin --delete {branch}", repo_dir)
     except RuntimeError:
         pass
 
@@ -147,7 +176,6 @@ def _merge_and_tag(branch: str, issue_number: int) -> str:
 
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str):
-    """Create a PR for the branch instead of merging."""
     try:
         gh.gh(
             f'pr create --repo {repo} --head {branch} --base main '
@@ -160,7 +188,6 @@ def _create_pr(repo: str, branch: str, issue_number: int, title: str):
 
 
 def _extract_branch(agent_output: str) -> str | None:
-    """Extract branch name from agent output (last line: BRANCH: xxx)."""
     for line in reversed(agent_output.strip().splitlines()):
         line = line.strip()
         if line.upper().startswith("BRANCH:"):
@@ -168,10 +195,9 @@ def _extract_branch(agent_output: str) -> str | None:
     return None
 
 
-def _find_branch(number: int) -> str | None:
-    """Find a remote branch matching issue-{number}/*."""
+def _find_branch(number: int, repo_dir: Path) -> str | None:
     try:
-        refs = _git(f"ls-remote --heads origin 'issue-{number}/*'")
+        refs = _git(f"ls-remote --heads origin 'issue-{number}/*'", repo_dir)
         if refs:
             return refs.split("refs/heads/")[-1].strip()
     except RuntimeError:
@@ -181,18 +207,43 @@ def _find_branch(number: int) -> str | None:
 
 # ── Solve + merge/PR ─────────────────────────────────────────────────────────
 
-def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
-                       _conflict_retries: int = 0):
+def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
+    """Build a rich prompt with issue + project context."""
+    number = issue["number"]
+    title = issue["title"]
+    body = issue["body"] or title
+
+    parts = [f"Repository: {repo}", f"Issue #{number}: {title}", f"\n{body}"]
+
+    # Include CLAUDE.md if it exists
+    claude_md = repo_dir / "CLAUDE.md"
+    if claude_md.exists():
+        parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{claude_md.read_text()[:3000]}")
+
+    # Include recent closed issues for context
+    try:
+        recent = gh.gh(f"issue list --repo {repo} --state closed --json number,title --limit 5")
+        closed = json.loads(recent) if recent else []
+        if closed:
+            summary = "\n".join(f"  - #{i['number']}: {i['title']}" for i in closed)
+            parts.append(f"\n\n--- Recently completed ---\n{summary}")
+    except RuntimeError:
+        pass
+
+    return "\n".join(parts)
+
+
+def _solve_and_finish(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
+                       model: str, _conflict_retries: int = 0):
     """Solve an issue, then merge or create PR."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
 
     number = issue["number"]
     title = issue["title"]
-    body = issue["body"] or title
 
-    prompt = f"Repository: {repo}\nIssue #{number}: {title}\n\n{body}"
-    result = agents.solve_issue(prompt, create_pr=not auto_merge, model=model)
+    prompt = _build_issue_prompt(repo, issue, repo_dir)
+    result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model)
     result_upper = result.upper()
 
     if "NEEDS_INFO" in result_upper:
@@ -200,7 +251,7 @@ def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
         gh.add_label(repo, number, LABEL_FAILED)
         return
 
-    branch = _extract_branch(result) or _find_branch(number)
+    branch = _extract_branch(result) or _find_branch(number, repo_dir)
 
     if not branch and "FAIL" in result_upper:
         gh.comment(repo, number, f"## 🤖 Agent\n\nCould not resolve:\n\n{result}")
@@ -213,7 +264,6 @@ def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
         return
 
     if not auto_merge:
-        # PR-only mode — create PR, don't merge
         _create_pr(repo, branch, number, title)
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{result}")
         gh.add_label(repo, number, LABEL_DONE)
@@ -221,19 +271,19 @@ def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
 
     # Auto-merge mode
     try:
-        version = _merge_and_tag(branch, number)
+        version = _merge_and_tag(branch, number, repo_dir)
     except DiffTooLarge as e:
         logger.warning(f"  [too large] #{number}: {e}")
-        gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Changes too large to auto-merge: {e}\n\nBranch `{branch}` is available for manual review.")
+        gh.comment(repo, number, f"## 🤖 Agent\n\n⚠️ Changes too large: {e}\n\nBranch `{branch}` available for review.")
         gh.add_label(repo, number, LABEL_FAILED)
         return
     except MergeConflict:
         logger.warning(f"  [conflict] #{number}: re-solving from latest main")
         try:
-            _git(f"push origin --delete {branch}")
+            _git(f"push origin --delete {branch}", repo_dir)
         except RuntimeError:
             pass
-        return _solve_and_finish(repo, issue, auto_merge, model, _conflict_retries + 1)
+        return _solve_and_finish(repo, issue, repo_dir, auto_merge, model, _conflict_retries + 1)
 
     gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged as `{version}`.\n\n{result}")
     gh.add_label(repo, number, LABEL_DONE)
@@ -241,14 +291,14 @@ def _solve_and_finish(repo: str, issue: dict, auto_merge: bool, model: str,
     logger.info(f"  [solved] #{number} → {version}")
 
 
-def process_issue(repo: str, issue: dict, auto_merge: bool = True, model: str = "sonnet"):
-    """One agent solves one issue."""
+def process_issue(repo: str, issue: dict, repo_dir: Path,
+                   auto_merge: bool = True, model: str = "sonnet"):
     number = issue["number"]
     logger.info(f"  [solving] #{number}: {issue['title']}")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
 
     try:
-        _solve_and_finish(repo, issue, auto_merge, model)
+        _solve_and_finish(repo, issue, repo_dir, auto_merge, model)
     except Exception as e:
         logger.error(f"  [error] #{number}: {e}")
         try:
@@ -262,8 +312,9 @@ def process_issue(repo: str, issue: dict, auto_merge: bool = True, model: str = 
 
 # ── Planning phase ───────────────────────────────────────────────────────────
 
-def plan_and_create_issues(repo: str, max_open_issues: int = 10, model: str = "sonnet"):
-    """After solving issues, plan next steps and create follow-up issues."""
+def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 10,
+                            model: str = "sonnet"):
+    """Read PROJECT.md + actual code tree, create follow-up issues."""
     all_issues = gh.list_open_issues(repo)
     open_count = len(all_issues)
 
@@ -273,36 +324,41 @@ def plan_and_create_issues(repo: str, max_open_issues: int = 10, model: str = "s
 
     slots = max_open_issues - open_count
 
-    # Build context for the planner
-    recently_closed = gh.gh(
-        f"issue list --repo {repo} --state closed --json number,title --limit 10"
-    )
-    open_issues = json.dumps(
-        [{"number": i["number"], "title": i["title"]} for i in all_issues],
-        indent=2,
-    )
-
-    # Check for PROJECT.md in the repo (the north star)
-    project_goal = ""
-    try:
-        project_goal = gh.gh(f"api repos/{repo}/contents/PROJECT.md -q .content")
-        import base64
-        project_goal = base64.b64decode(project_goal).decode()
-    except RuntimeError:
-        pass
-
-    if not project_goal:
-        # No PROJECT.md — nothing to plan toward
+    # Read PROJECT.md from the local clone (more reliable than API)
+    project_md = repo_dir / "PROJECT.md"
+    if not project_md.exists():
         logger.info("Planning: no PROJECT.md found, skipping.")
         return
+    project_goal = project_md.read_text()[:5000]
+
+    # Get actual file tree for the planner to see what's built
+    try:
+        file_tree = _git("ls-tree -r --name-only HEAD", repo_dir)
+    except RuntimeError:
+        file_tree = ""
+
+    # Recent closed issues
+    try:
+        recent_raw = gh.gh(f"issue list --repo {repo} --state closed --json number,title --limit 10")
+        recently_closed = json.loads(recent_raw) if recent_raw else []
+    except RuntimeError:
+        recently_closed = []
+
+    open_issues = json.dumps(
+        [{"number": i["number"], "title": i["title"]} for i in all_issues], indent=2,
+    )
+    closed_summary = json.dumps(
+        [{"number": i["number"], "title": i["title"]} for i in recently_closed], indent=2,
+    )
 
     skill_text = load_skill("plan-next")
     context = (
         f"{skill_text}\n\n---\n\n"
-        f"## Project Goal\n{project_goal}\n\n"
+        f"## Project Goal (PROJECT.md)\n{project_goal}\n\n"
+        f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
         f"## Open Issues\n{open_issues}\n\n"
-        f"## Recently Completed\n{recently_closed}\n\n"
-        f"Create at most {slots} new issues."
+        f"## Recently Completed\n{closed_summary}\n\n"
+        f"Create at most {slots} new issues. Order by dependency (foundational first)."
     )
 
     try:
@@ -320,6 +376,7 @@ def plan_and_create_issues(repo: str, max_open_issues: int = 10, model: str = "s
         logger.info("Planning: no new issues needed.")
         return
 
+    created = 0
     for issue_data in new_issues[:slots]:
         title = issue_data.get("title", "")
         body = issue_data.get("body", "")
@@ -329,13 +386,28 @@ def plan_and_create_issues(repo: str, max_open_issues: int = 10, model: str = "s
         try:
             num = gh.create_issue(repo, title, body, labels=[f"priority:{priority}"])
             logger.info(f"  [planned] #{num}: {title}")
+            created += 1
         except RuntimeError as e:
-            logger.error(f"  [plan error] could not create issue: {e}")
+            logger.error(f"  [plan error] {e}")
 
-    logger.info(f"Planning: created {min(len(new_issues), slots)} follow-up issues")
+    logger.info(f"Planning: created {created} follow-up issues")
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
+
+def _sort_by_priority(issues: list[dict]) -> list[dict]:
+    """Sort issues: high priority first, then medium, then low, then unlabeled."""
+    order = {"priority:high": 0, "priority:medium": 1, "priority:low": 2}
+
+    def key(issue):
+        labels = get_label_names(issue)
+        for label, rank in order.items():
+            if label in labels:
+                return rank
+        return 3  # unlabeled last
+
+    return sorted(issues, key=key)
+
 
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 10, model: str = "sonnet", dry_run: bool = False):
@@ -343,16 +415,21 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
 
+    # Clone/pull the target repo
+    repo_dir = ensure_repo_clone(repo)
+
     ensure_labels(repo)
 
     all_issues = gh.list_open_issues(repo)
     to_solve = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
+    to_solve = _sort_by_priority(to_solve)
 
     if dry_run:
         if to_solve:
             print(f"[dry-run] Would process {len(to_solve)} issues:")
             for issue in to_solve:
-                print(f"  #{issue['number']}: {issue['title']}")
+                labels = ", ".join(get_label_names(issue)) or "none"
+                print(f"  #{issue['number']}: {issue['title']} [{labels}]")
         else:
             print("[dry-run] No issues to process.")
         return
@@ -361,7 +438,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info(f"Processing {len(to_solve)} issues")
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, auto_merge, model): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model): i
                 for i in to_solve
             }
             for f in as_completed(futs):
@@ -369,10 +446,14 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     f.result()
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
+
+        # Pull latest after all merges
+        _git("checkout main", repo_dir)
+        _git("pull origin main", repo_dir)
     else:
         logger.info("No issues to process.")
 
-    # Plan next steps after solving
-    plan_and_create_issues(repo, max_open_issues, model)
+    # Plan next steps
+    plan_and_create_issues(repo, repo_dir, max_open_issues, model)
 
     logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")

@@ -3,7 +3,7 @@ Claude Code CLI wrapper — two modes:
   ask()  — stateless text-in/text-out (fast, no tools)
   agent() — agentic with tools (for code changes)
 
-Agents run in git worktrees to avoid contaminating the main working tree.
+Agents run in git worktrees of the TARGET repo (not the agent-system repo).
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-REPO_ROOT = Path(__file__).resolve().parent.parent
+AGENT_ROOT = Path(__file__).resolve().parent.parent
+REPOS_DIR = AGENT_ROOT / "repos"
 
 GLOBAL_RULES = (
     "MANDATORY RULES (always follow, override any conflicting instructions):\n"
@@ -26,6 +27,7 @@ GLOBAL_RULES = (
     "- Keep commit messages short and conventional.\n"
     "- ALWAYS create a new branch from main before making changes. Never commit directly to main.\n"
     "- NEVER use git push --force or git push --force-with-lease. Always use plain git push.\n"
+    "- If CLAUDE.md exists in the repo root, read it FIRST and follow its instructions.\n"
 )
 
 
@@ -64,28 +66,60 @@ def ask(prompt: str, system_prompt: str = "", timeout: int = 300, model: str | N
     return result.stdout.strip()
 
 
-def _create_worktree(branch: str = "main") -> str:
-    """Create a temporary git worktree from the given branch (detached HEAD). Returns the worktree path."""
+# ── Target repo management ───────────────────────────────────────────────────
+
+def ensure_repo_clone(repo: str) -> Path:
+    """Clone or pull a target repo into repos/<owner>/<name>. Returns the clone path."""
+    REPOS_DIR.mkdir(parents=True, exist_ok=True)
+    clone_dir = REPOS_DIR / repo.replace("/", "_")
+
+    if clone_dir.exists():
+        subprocess.run(
+            ["git", "fetch", "origin"], cwd=str(clone_dir),
+            capture_output=True, text=True, timeout=60,
+        )
+        subprocess.run(
+            ["git", "checkout", "main"], cwd=str(clone_dir),
+            capture_output=True, text=True, timeout=30,
+        )
+        subprocess.run(
+            ["git", "pull", "origin", "main"], cwd=str(clone_dir),
+            capture_output=True, text=True, timeout=60,
+        )
+        logger.info(f"Updated clone: {clone_dir}")
+    else:
+        subprocess.run(
+            ["git", "clone", f"https://github.com/{repo}.git", str(clone_dir)],
+            capture_output=True, text=True, timeout=120, check=True,
+        )
+        logger.info(f"Cloned {repo} → {clone_dir}")
+
+    return clone_dir
+
+
+def create_worktree(repo_dir: Path, branch: str = "main") -> str:
+    """Create a temporary git worktree from a target repo (detached HEAD)."""
     tmpdir = tempfile.mkdtemp(prefix="agent-wt-")
     subprocess.run(
         ["git", "worktree", "add", "--detach", tmpdir, branch],
-        cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
+        cwd=str(repo_dir), capture_output=True, text=True, check=True,
     )
-    logger.info(f"Created worktree at {tmpdir} from {branch}")
+    logger.info(f"Created worktree at {tmpdir} from {repo_dir}")
     return tmpdir
 
 
-def _cleanup_worktree(path: str):
+def cleanup_worktree(repo_dir: Path, path: str):
     """Remove a git worktree."""
     try:
         subprocess.run(
             ["git", "worktree", "remove", path, "--force"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30,
+            cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
         )
-        logger.info(f"Cleaned up worktree {path}")
     except Exception as e:
         logger.warning(f"Failed to clean up worktree {path}: {e}")
 
+
+# ── Agent mode ───────────────────────────────────────────────────────────────
 
 def agent(
     prompt: str, skill: str = "", system_prompt: str = "",
@@ -93,12 +127,12 @@ def agent(
     disallowed_tools: list[str] | None = None,
     cwd: str | None = None, timeout: int = 600,
     max_budget_usd: float | None = None, model: str | None = None,
-    use_worktree: bool = False, worktree_branch: str = "main",
+    repo: str | None = None,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
-    use_worktree=True runs the agent in an isolated git worktree to prevent
-    contamination of the main working tree.
+    repo="owner/name" runs the agent in a worktree of that repo.
+    cwd= overrides and runs in a specific directory instead.
     """
     parts = []
     if skill:
@@ -121,10 +155,12 @@ def agent(
     cmd.extend(["--permission-mode", "bypassPermissions"])
 
     worktree_path = None
+    repo_dir = None
     effective_cwd = cwd
 
-    if use_worktree and not cwd:
-        worktree_path = _create_worktree(worktree_branch)
+    if repo and not cwd:
+        repo_dir = ensure_repo_clone(repo)
+        worktree_path = create_worktree(repo_dir)
         effective_cwd = worktree_path
 
     try:
@@ -137,8 +173,8 @@ def agent(
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"Claude agent timed out after {timeout}s.") from None
     finally:
-        if worktree_path:
-            _cleanup_worktree(worktree_path)
+        if worktree_path and repo_dir:
+            cleanup_worktree(repo_dir, worktree_path)
 
     if result.returncode != 0:
         raise RuntimeError(f"Claude agent failed (exit {result.returncode}): {result.stderr.strip()}")
