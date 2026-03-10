@@ -8,6 +8,33 @@ set -euo pipefail
 INSTALL_DIR="/opt/agent-system"
 SKIP_CRON="${1:-}"
 
+# Minimum required versions
+MIN_GIT_MAJOR=2; MIN_GIT_MINOR=39
+MIN_GH_MAJOR=2;  MIN_GH_MINOR=40
+MIN_CLAUDE_MAJOR=1; MIN_CLAUDE_MINOR=0
+
+# ── Version helpers ───────────────────────────────────────────────────────────
+
+version_ge() {
+    # Returns 0 if "$1.$2" >= "$3.$4"
+    local actual_major=$1 actual_minor=$2 req_major=$3 req_minor=$4
+    if [ "$actual_major" -gt "$req_major" ]; then return 0; fi
+    if [ "$actual_major" -eq "$req_major" ] && [ "$actual_minor" -ge "$req_minor" ]; then return 0; fi
+    return 1
+}
+
+check_tool_version() {
+    local tool=$1 actual_ver=$2 req_major=$3 req_minor=$4
+    local actual_major actual_minor
+    actual_major=$(echo "$actual_ver" | cut -d. -f1)
+    actual_minor=$(echo "$actual_ver" | cut -d. -f2)
+    if ! version_ge "$actual_major" "$actual_minor" "$req_major" "$req_minor"; then
+        echo "  ✗ $tool version $actual_ver is below minimum ${req_major}.${req_minor}" >&2
+        echo "    Please upgrade $tool and re-run deploy.sh." >&2
+        exit 1
+    fi
+}
+
 echo "=== Agent System Deployment ==="
 
 # ── System dependencies ──────────────────────────────────────────────────────
@@ -37,6 +64,26 @@ if ! command -v claude &> /dev/null; then
     sudo npm install -g @anthropic-ai/claude-code > /dev/null 2>&1
 else
     echo "[3/7] Claude Code CLI already installed."
+fi
+
+# ── Minimum version checks ───────────────────────────────────────────────────
+
+echo "[3b/7] Checking minimum tool versions..."
+
+git_ver=$(git --version | grep -oE '[0-9]+\.[0-9]+' | head -1)
+check_tool_version "git" "$git_ver" "$MIN_GIT_MAJOR" "$MIN_GIT_MINOR"
+echo "  ✓ git ${git_ver}"
+
+gh_ver=$(gh --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1)
+check_tool_version "gh" "$gh_ver" "$MIN_GH_MAJOR" "$MIN_GH_MINOR"
+echo "  ✓ gh ${gh_ver}"
+
+claude_ver=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1 || true)
+if [ -n "$claude_ver" ]; then
+    check_tool_version "claude" "$claude_ver" "$MIN_CLAUDE_MAJOR" "$MIN_CLAUDE_MINOR"
+    echo "  ✓ claude ${claude_ver}"
+else
+    echo "  ⚠ claude version could not be determined; skipping version check"
 fi
 
 # ── Clone repo ───────────────────────────────────────────────────────────────
