@@ -245,6 +245,41 @@ def test_plan_mixed_dedup_and_new():
 
 # ── _check_health ─────────────────────────────────────────────────────────────
 
+def test_run_none_outcome_added_as_failed():
+    """When process_issue returns None, run() must add a 'failed' entry to run_outcomes."""
+    from pathlib import Path
+    from src.runner import run
+
+    issue = {"number": 7, "title": "Broken feature", "labels": []}
+    captured_outcomes = []
+
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+        captured_outcomes.extend(outcomes)
+
+    with (
+        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+        patch("src.runner._clean_git_locks"),
+        patch("src.runner.cleanup_orphaned_worktrees"),
+        patch("src.runner.get_default_branch", return_value="main"),
+        patch("src.runner.ensure_labels"),
+        patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.gh.remove_label"),
+        patch("src.runner.process_issue", return_value=None),
+        patch("src.runner.plan_and_create_issues"),
+        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+        patch("src.runner._check_health"),
+        patch("src.runner._git"),
+        patch("src.runner._log_event"),
+    ):
+        run("org/repo", issues_per_tick=1)
+
+    assert len(captured_outcomes) == 1
+    assert captured_outcomes[0]["number"] == 7
+    assert captured_outcomes[0]["outcome"] == "failed"
+    assert "reason" in captured_outcomes[0]
+
+
 def test_check_health_creates_autofix_for_failed_outcome():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     with (
