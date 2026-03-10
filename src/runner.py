@@ -55,6 +55,9 @@ def ensure_labels(repo: str):
         LABEL_DONE: "0e8a16",
         LABEL_RETRY: "d93f0b",
         LABEL_ABANDONED: "e11d48",
+        "priority:high": "b60205",
+        "priority:medium": "fbca04",
+        "priority:low": "0e8a16",
     }.items():
         if name not in existing_names:
             try:
