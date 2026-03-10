@@ -564,7 +564,21 @@ def _find_branch(number: int, repo_dir: Path) -> str | None:
 
 # ── Solve + merge/PR ─────────────────────────────────────────────────────────
 
-def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
+def _extract_issue_from_pr(pr: dict) -> int | None:
+    """Extract linked issue number from PR body or branch name."""
+    body = pr.get("body", "") or ""
+    m = re.search(r'(?:closes|fixes|resolves)\s+#(\d+)', body, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    branch = pr.get("headRefName", "")
+    m = re.match(r'^issue-(\d+)/', branch)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
+                        open_prs: list[dict] | None = None) -> str:
     """Build a rich prompt with issue + project context."""
     number = issue["number"]
     title = issue["title"]
@@ -605,20 +619,35 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path) -> str:
     except RuntimeError:
         pass
 
+    # Include open PRs so agent avoids conflicting changes
+    if open_prs:
+        pr_lines = []
+        for pr in open_prs[:10]:
+            files = [f["path"] for f in pr.get("files", [])][:10]
+            files_str = ", ".join(files) if files else "unknown"
+            pr_lines.append(f"  - PR #{pr['number']}: {pr['title']} (files: {files_str})")
+        if pr_lines:
+            parts.append(
+                "\n\n--- Open PRs (pending review, not yet merged) ---\n"
+                + "\n".join(pr_lines)
+                + "\n\nAvoid modifying the same files as these PRs unless your issue specifically requires it."
+            )
+
     return "\n".join(parts)
 
 
 def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 model: str, agent_timeout: int = 600,
                 default_branch: str = "main",
-                log_path: Path | None = None) -> tuple[str, str] | str:
+                log_path: Path | None = None,
+                open_prs: list[dict] | None = None) -> tuple[str, str] | str:
     """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
     was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise."""
     number = issue["number"]
     title = issue["title"]
 
     _log_event(repo, "agent_started", {"number": number, "title": title})
-    prompt = _build_issue_prompt(repo, issue, repo_dir)
+    prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs)
     result = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
                                 timeout=agent_timeout, log_path=log_path)
     result_upper = result.upper()
@@ -706,7 +735,8 @@ def _count_failures(repo: str, number: int) -> int:
 
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
-                   agent_timeout: int = 600, default_branch: str = "main") -> tuple[str, str] | str | None:
+                   agent_timeout: int = 600, default_branch: str = "main",
+                   open_prs: list[dict] | None = None) -> tuple[str, str] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
     and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
     for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
@@ -734,7 +764,7 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
     try:
         return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout,
-                           default_branch, log_path=log_path)
+                           default_branch, log_path=log_path, open_prs=open_prs)
     except ClaudeQuotaError:
         logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")
         _log_event(repo, "issue_quota_skipped", {"number": number})
@@ -774,11 +804,13 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 # ── Planning phase ───────────────────────────────────────────────────────────
 
 def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
-                            model: str = "sonnet", max_issues_created: int = 0):
+                            model: str = "sonnet", max_issues_created: int = 0,
+                            open_prs: list[dict] | None = None):
     """Always run the planner to reprioritize. Only create new issues if under cap.
     max_issues_created: lifetime cap on planner-created issues (0 = unlimited)."""
     all_issues = gh.list_open_issues(repo)
-    open_count = len(all_issues)
+    pr_count = len(open_prs) if open_prs else 0
+    open_count = len(all_issues) + pr_count
     at_capacity = open_count >= max_open_issues
     slots = max(0, max_open_issues - open_count)
 
@@ -832,11 +864,21 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     else:
         create_instruction = f"Create at most {slots} new issues. Order by dependency (foundational first)."
 
+    pr_section = ""
+    if open_prs:
+        pr_summary = json.dumps(
+            [{"number": pr["number"], "title": pr["title"],
+              "linked_issue": _extract_issue_from_pr(pr)}
+             for pr in open_prs[:10]], indent=2,
+        )
+        pr_section = f"## Open PRs (in-flight work, not yet merged)\n{pr_summary}\n\n"
+
     context = (
         f"{skill_text}\n\n---\n\n"
         f"## Project Goal (PROJECT.md)\n{project_goal}\n\n"
         f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
         f"## Open Issues\n{open_issues}\n\n"
+        f"{pr_section}"
         f"## Recently Completed\n{closed_summary}\n\n"
         f"{create_instruction}"
     )
@@ -1265,6 +1307,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     # Check PR status for needs-review issues and update labels
     _sweep_pr_status(repo)
 
+    # Fetch open PRs once for the whole tick (used by agents + planner)
+    open_prs = gh.list_prs(repo)
+
     # Reset retry labels so failed issues get picked up again
     all_issues = gh.list_open_issues(repo)
     for issue in all_issues:
@@ -1307,7 +1352,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs): i
                 for i in to_solve
             }
             for f in as_completed(futs):
@@ -1376,7 +1421,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     except Exception:
         open_before_plan = set()
 
-    plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created)
+    plan_and_create_issues(repo, repo_dir, max_open_issues, model, max_issues_created,
+                           open_prs=open_prs)
 
     try:
         open_after_plan = gh.list_open_issues(repo)

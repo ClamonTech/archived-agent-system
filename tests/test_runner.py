@@ -7,6 +7,7 @@ import subprocess
 
 from src.runner import (
     _extract_branch,
+    _extract_issue_from_pr,
     _sort_by_priority,
     _check_diff_size,
     _run_smoke_tests,
@@ -329,6 +330,7 @@ def test_run_none_outcome_added_as_failed():
         patch("src.runner._record_tick"),
         patch("src.runner.ensure_labels"),
         patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_prs", return_value=[]),
         patch("src.runner.gh.list_open_issues", return_value=[issue]),
         patch("src.runner.gh.remove_label"),
         patch("src.runner.process_issue", return_value=None),
@@ -501,6 +503,7 @@ def test_solved_outcome_includes_version():
         patch("src.runner._record_tick"),
         patch("src.runner.ensure_labels"),
         patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_prs", return_value=[]),
         patch("src.runner.gh.list_open_issues", return_value=[issue]),
         patch("src.runner.gh.remove_label"),
         patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y")),
@@ -539,6 +542,7 @@ def test_write_run_summary_called_when_no_issues_processed(tmp_path):
         patch("src.runner._record_tick"),
         patch("src.runner.ensure_labels"),
         patch("src.runner._unstick_stale_issues"),
+        patch("src.runner.gh.list_prs", return_value=[]),
         patch("src.runner.gh.list_open_issues", return_value=[]),
         patch("src.runner.gh.remove_label"),
         patch("src.runner.plan_and_create_issues"),
@@ -730,6 +734,64 @@ def test_build_issue_prompt_short_body_not_truncated():
     assert short_body in prompt
 
 
+def test_build_issue_prompt_includes_open_prs():
+    from pathlib import Path
+
+    issue = {"number": 3, "title": "Add logging", "body": "Add logging"}
+    open_prs = [
+        {"number": 10, "title": "Add auth", "files": [{"path": "src/auth.py"}, {"path": "tests/test_auth.py"}]},
+        {"number": 11, "title": "Add DB layer", "files": [{"path": "src/db.py"}]},
+    ]
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=open_prs)
+
+    assert "Open PRs" in prompt
+    assert "PR #10: Add auth" in prompt
+    assert "src/auth.py" in prompt
+    assert "PR #11: Add DB layer" in prompt
+    assert "Avoid modifying the same files" in prompt
+
+
+def test_build_issue_prompt_no_prs_section_when_empty():
+    from pathlib import Path
+
+    issue = {"number": 3, "title": "Add logging", "body": "Add logging"}
+
+    with (
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=[])
+
+    assert "Open PRs" not in prompt
+
+
+def test_extract_issue_from_pr_body():
+    from src.runner import _extract_issue_from_pr
+    pr = {"body": "Fixes #42\nSome description", "headRefName": "issue-42/fix-bug"}
+    assert _extract_issue_from_pr(pr) == 42
+
+
+def test_extract_issue_from_pr_branch():
+    from src.runner import _extract_issue_from_pr
+    pr = {"body": "No link here", "headRefName": "issue-7/add-feature"}
+    assert _extract_issue_from_pr(pr) == 7
+
+
+def test_extract_issue_from_pr_none():
+    from src.runner import _extract_issue_from_pr
+    pr = {"body": "Random PR", "headRefName": "feature/something"}
+    assert _extract_issue_from_pr(pr) is None
+
+
 def test_unstick_stale_issues_skips_active_issues():
     from datetime import datetime, timezone, timedelta
     old_time = (datetime.now(timezone.utc) - timedelta(seconds=1800)).isoformat()
@@ -760,28 +822,32 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
     def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
         captured_outcomes.extend(outcomes)
 
-    with (
-        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
-        patch("src.runner._clean_git_locks"),
-        patch("src.runner.cleanup_orphaned_worktrees"),
-        patch("src.runner.get_default_branch", return_value="main"),
-        patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
-        patch("src.runner._is_project_complete", return_value=False),
-        patch("src.runner._record_tick"),
-        patch("src.runner.ensure_labels"),
-        patch("src.runner._unstick_stale_issues"),
-        patch("src.runner.gh.list_open_issues", return_value=[issue]),
-        patch("src.runner.gh.remove_label"),
-        patch("src.runner.process_issue", return_value=("issue-12/sneaky", "BRANCH: issue-12/sneaky")),
-        patch("src.runner._merge_issue", side_effect=DiffSuspicious("matched pattern '(?i)os\\.environ\\b'")),
-        patch("src.runner.gh.comment"),
-        patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
-        patch("src.runner.plan_and_create_issues"),
-        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
-        patch("src.runner._check_health"),
-        patch("src.runner._git"),
-        patch("src.runner._log_event"),
-    ):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for p in [
+            patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+            patch("src.runner._clean_git_locks"),
+            patch("src.runner.cleanup_orphaned_worktrees"),
+            patch("src.runner.get_default_branch", return_value="main"),
+            patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
+            patch("src.runner._is_project_complete", return_value=False),
+            patch("src.runner._record_tick"),
+            patch("src.runner.ensure_labels"),
+            patch("src.runner._unstick_stale_issues"),
+            patch("src.runner.gh.list_prs", return_value=[]),
+            patch("src.runner.gh.list_open_issues", return_value=[issue]),
+            patch("src.runner.gh.remove_label"),
+            patch("src.runner.process_issue", return_value=("issue-12/sneaky", "BRANCH: issue-12/sneaky")),
+            patch("src.runner._merge_issue", side_effect=DiffSuspicious("matched pattern '(?i)os\\.environ\\b'")),
+            patch("src.runner.gh.comment"),
+            patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
+            patch("src.runner.plan_and_create_issues"),
+            patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+            patch("src.runner._check_health"),
+            patch("src.runner._git"),
+            patch("src.runner._log_event"),
+        ]:
+            stack.enter_context(p)
         run("org/repo", issues_per_tick=1)
 
     assert len(captured_outcomes) == 1

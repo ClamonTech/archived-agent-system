@@ -8,6 +8,7 @@ You'll receive:
 - PROJECT.md (the project goal and roadmap)
 - The actual file tree (what's been built so far)
 - Open issues (what's already queued)
+- Open PRs (work in progress, not yet merged)
 - Recently completed issues (what was just done)
 
 ## Output
@@ -42,7 +43,7 @@ Output a JSON object with two keys:
 - Each issue must be small enough for one agent to solve in under 10 minutes
 - Be specific: "Add POST /api/steps endpoint with SQLite storage" not "add API"
 - Include acceptance criteria in the body
-- Don't duplicate existing open issues
+- Don't duplicate existing open issues or work already in open PRs
 - Look at the actual file tree — don't create issues for things already built
 - Order by dependency: `high` = foundational/blocking, `medium` = features, `low` = polish
 - Maximum 3 issues per round — quality over quantity

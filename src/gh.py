@@ -171,7 +171,7 @@ def list_prs(repo: str, label: Optional[str] = None, limit: int = 500) -> list[d
 
     ``limit`` controls the maximum number of PRs fetched (default 500).
     """
-    cmd = f"pr list --repo {repo} --state open --json number,title,labels,headRefName --limit {limit}"
+    cmd = f"pr list --repo {repo} --state open --json number,title,labels,headRefName,body,files --limit {limit}"
     if label:
         cmd += f" --label {label}"
     raw = gh(cmd)
