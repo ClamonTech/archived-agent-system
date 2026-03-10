@@ -585,7 +585,9 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     to_close = plan.get("close", [])
     to_create = plan.get("create", [])
 
-    # Close outdated/done issues — only agent-created ones
+    # Close outdated/done issues
+    # Agent-created: can close for any reason (done, outdated, duplicate)
+    # Human-created: can only close if done (feature verified in file tree)
     issue_map = {i["number"]: i for i in all_issues}
     closed_count = 0
     for item in to_close:
@@ -593,8 +595,9 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         reason = item.get("reason", "Closed by planner")
         if not number or number not in issue_map:
             continue
-        if LABEL_AGENT not in get_label_names(issue_map[number]):
-            logger.info(f"  [plan skip close] #{number}: not agent-created, skipping")
+        is_agent = LABEL_AGENT in get_label_names(issue_map[number])
+        if not is_agent and "done" not in reason.lower() and "implemented" not in reason.lower() and "built" not in reason.lower():
+            logger.info(f"  [plan skip close] #{number}: human issue, only closable when done")
             continue
         try:
             gh.comment(repo, number, f"## 🤖 Planner\n\nClosing: {reason}")
