@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime
+import json
 import logging
 import re
 import subprocess
@@ -56,6 +58,30 @@ _SOFT_FLAG_PATTERNS = [
     (r'(?i)os\.environ\s*(?:\[|\.\bget\b\s*\()\s*["\'][^"\']*(?:secret|token|key|password|api|credential|private)[^"\']*["\']', "Secret env var access"),
     (r'(?i)subprocess.*env', "Subprocess env access"),
 ]
+
+
+def _log_audit(
+    repo_dir: Path,
+    branch: str,
+    result: str,
+    patterns_matched: list[str],
+    reviewer_decision: str | None = None,
+) -> None:
+    m = re.match(r"issue-(\d+)/", branch)
+    issue_number = m.group(1) if m else None
+    log_dir = Path("logs") / repo_dir.name
+    log_dir.mkdir(parents=True, exist_ok=True)
+    entry: dict = {
+        "ts": datetime.datetime.utcnow().isoformat() + "Z",
+        "issue": issue_number,
+        "branch": branch,
+        "result": result,
+        "patterns_matched": patterns_matched,
+    }
+    if reviewer_decision is not None:
+        entry["reviewer_decision"] = reviewer_decision
+    with open(log_dir / "security_audit.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
 
 
 def _git(args: str, repo_dir: Path) -> str:
@@ -133,6 +159,7 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main",
     hard_rejects, soft_flags = _scan_diff(branch, repo_dir, default_branch)
 
     if hard_rejects:
+        _log_audit(repo_dir, branch, "hard-reject", hard_rejects)
         raise DiffSuspicious(f"Hard reject (real secret detected): {'; '.join(hard_rejects)}")
 
     if soft_flags:
@@ -140,7 +167,12 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main",
         added_text = _get_added_lines(branch, repo_dir, default_branch)
         if _review_suspicious_diff(added_text, soft_flags, branch):
             logger.info(f"  [security review] {branch}: SAFE — false positive")
+            _log_audit(repo_dir, branch, "soft-flag", soft_flags, reviewer_decision="SAFE")
         else:
+            _log_audit(repo_dir, branch, "soft-flag", soft_flags, reviewer_decision="MALICIOUS")
             raise DiffSuspicious(f"Security review REJECTED diff: {'; '.join(soft_flags)}")
+
+    else:
+        _log_audit(repo_dir, branch, "pass", [])
 
     logger.info(f"  [diff ok] {branch}: {file_count} files, {lines_changed} lines")
