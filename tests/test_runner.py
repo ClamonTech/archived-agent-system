@@ -134,24 +134,27 @@ def test_parse_solve_response_strips_code_fence():
     assert d["outcome"] == "no_code"
 
 
-def test_parse_solve_response_invalid_json_raises():
-    with pytest.raises(ValueError, match="not valid JSON"):
-        _parse_solve_response("BRANCH: issue-1/foo")
+def test_parse_solve_response_branch_fallback():
+    result = _parse_solve_response("BRANCH: issue-1/foo")
+    assert result["outcome"] == "branch_pushed"
+    assert result["branch"] == "issue-1/foo"
 
 
 def test_parse_solve_response_invalid_outcome_raises():
-    with pytest.raises(ValueError, match="Invalid outcome"):
+    with pytest.raises(ValueError, match="Cannot parse agent output"):
         _parse_solve_response('{"outcome": "unknown", "summary": "x"}')
 
 
 def test_parse_solve_response_branch_pushed_missing_branch_raises():
-    with pytest.raises(ValueError, match="Invalid or missing branch"):
+    with pytest.raises(ValueError, match="branch_pushed but no branch"):
         _parse_solve_response('{"outcome": "branch_pushed", "summary": "done"}')
 
 
-def test_parse_solve_response_branch_pushed_no_slash_raises():
-    with pytest.raises(ValueError, match="Invalid or missing branch"):
-        _parse_solve_response('{"outcome": "branch_pushed", "branch": "noslash", "summary": "done"}')
+def test_parse_solve_response_branch_pushed_no_slash_accepted():
+    """JSON mode validates branch chars but doesn't require a slash."""
+    d = _parse_solve_response('{"outcome": "branch_pushed", "branch": "noslash", "summary": "done"}')
+    assert d["outcome"] == "branch_pushed"
+    assert d["branch"] == "noslash"
 
 
 # ── _sort_by_priority ─────────────────────────────────────────────────────────
@@ -219,12 +222,12 @@ def _run_plan(open_issues, proposed_issues, slots=10):
         return 99
 
     with (
-        patch("src.runner.gh.list_open_issues", return_value=open_issues),
-        patch("src.runner.gh.gh", return_value=_json.dumps([])),
-        patch("src.runner._git", return_value=""),
-        patch("src.runner.load_skill", return_value=""),
-        patch("src.runner.agents.plan_next", return_value=_json.dumps(proposed_issues)),
-        patch("src.runner.gh.create_issue", side_effect=fake_create_issue),
+        patch("src.planner.gh.list_open_issues", return_value=open_issues),
+        patch("src.planner.gh.gh", return_value=_json.dumps([])),
+        patch("src.planner._git", return_value=""),
+        patch("src.planner.load_skill", return_value=""),
+        patch("src.planner.agents.plan_next", return_value=_json.dumps(proposed_issues)),
+        patch("src.planner.gh.create_issue", side_effect=fake_create_issue),
     ):
         repo_dir = Path("/fake")
         # Patch PROJECT.md existence
@@ -311,27 +314,37 @@ def test_run_none_outcome_added_as_failed():
     def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
         captured_outcomes.extend(outcomes)
 
-    with (
-        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
-        patch("src.runner._clean_git_locks"),
-        patch("src.runner.cleanup_orphaned_worktrees"),
-        patch("src.runner.get_default_branch", return_value="main"),
-        patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
-        patch("src.runner._is_project_complete", return_value=False),
-        patch("src.runner._record_tick"),
-        patch("src.runner.ensure_labels"),
-        patch("src.runner._unstick_stale_issues"),
-        patch("src.runner.gh.list_prs", return_value=[]),
-        patch("src.runner.gh.list_open_issues", return_value=[issue]),
-        patch("src.runner.gh.remove_label"),
-        patch("src.runner.gh.add_label"),
-        patch("src.runner.process_issue", return_value=None),
-        patch("src.runner.plan_and_create_issues"),
-        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
-        patch("src.runner._check_health"),
-        patch("src.runner._git"),
-        patch("src.runner._log_event"),
-    ):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for p in [
+            patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+            patch("src.runner._clean_git_locks"),
+            patch("src.runner.cleanup_orphaned_worktrees"),
+            patch("src.runner.get_default_branch", return_value="main"),
+            patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
+            patch("src.runner._is_project_complete", return_value=False),
+            patch("src.runner._record_tick"),
+            patch("src.runner.ensure_labels"),
+            patch("src.runner._unstick_stale_issues"),
+            patch("src.runner._sweep_pr_status"),
+            patch("src.runner._prune_stale_remote_branches"),
+            patch("src.runner.gh.list_prs", return_value=[]),
+            patch("src.runner.gh.list_open_issues", return_value=[issue]),
+            patch("src.runner.gh.remove_label"),
+            patch("src.runner.gh.add_label"),
+            patch("src.runner.process_issue", return_value=None),
+            patch("src.runner.plan_and_create_issues"),
+            patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+            patch("src.runner._check_health"),
+            patch("src.runner._post_run_analysis", return_value=set()),
+            patch("src.runner._run_retrospective"),
+            patch("src.runner._git"),
+            patch("src.runner._log_event"),
+            patch("src.runner._prune_logs"),
+            patch("src.runner._load_run_state", return_value={}),
+            patch("src.runner._save_run_state"),
+        ]:
+            stack.enter_context(p)
         run("org/repo", issues_per_tick=1)
 
     assert len(captured_outcomes) == 1
@@ -343,9 +356,9 @@ def test_run_none_outcome_added_as_failed():
 def test_check_health_creates_autofix_for_failed_outcome():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner._count_failures", return_value=3),
-        patch("src.runner.gh.create_issue", return_value=99) as mock_create,
+        patch("src.health.gh.gh", return_value="[]"),
+        patch("src.health._count_failures", return_value=3),
+        patch("src.health.gh.create_issue", return_value=99) as mock_create,
     ):
         _check_health("org/repo", outcomes)
     mock_create.assert_called_once()
@@ -358,8 +371,8 @@ def test_check_health_skips_fix_of_fix_for_autofix_issue():
     outcomes = [{"number": 59, "title": "Fix: #57 failed — Some bug", "outcome": "failed",
                  "reason": "test error", "labels": ["autofix", "priority:high"]}]
     with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.create_issue") as mock_create,
+        patch("src.health.gh.gh", return_value="[]"),
+        patch("src.health.gh.create_issue") as mock_create,
     ):
         _check_health("org/repo", outcomes)
     mock_create.assert_not_called()
@@ -369,9 +382,9 @@ def test_check_health_skips_when_autofix_already_exists():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     existing_title = "Fix: #10 failed — Add feature X"
     with (
-        patch("src.runner.gh.gh", return_value=f'[{{"title": "{existing_title}", "number": 99}}]'),
-        patch("src.runner._count_failures", return_value=3),
-        patch("src.runner.gh.create_issue") as mock_create,
+        patch("src.health.gh.gh", return_value=f'[{{"title": "{existing_title}", "number": 99}}]'),
+        patch("src.health._count_failures", return_value=3),
+        patch("src.health.gh.create_issue") as mock_create,
     ):
         _check_health("org/repo", outcomes)
     mock_create.assert_not_called()
@@ -380,9 +393,9 @@ def test_check_health_skips_when_autofix_already_exists():
 def test_check_health_skips_when_retries_left():
     outcomes = [{"number": 10, "title": "Add feature X", "outcome": "failed", "reason": "test error"}]
     with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner._count_failures", return_value=1),
-        patch("src.runner.gh.create_issue") as mock_create,
+        patch("src.health.gh.gh", return_value="[]"),
+        patch("src.health._count_failures", return_value=1),
+        patch("src.health.gh.create_issue") as mock_create,
     ):
         _check_health("org/repo", outcomes)
     mock_create.assert_not_called()
@@ -498,28 +511,38 @@ def test_solved_outcome_includes_version():
     def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
         captured_outcomes.extend(outcomes)
 
-    with (
-        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
-        patch("src.runner._clean_git_locks"),
-        patch("src.runner.cleanup_orphaned_worktrees"),
-        patch("src.runner.get_default_branch", return_value="main"),
-        patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
-        patch("src.runner._is_project_complete", return_value=False),
-        patch("src.runner._record_tick"),
-        patch("src.runner.ensure_labels"),
-        patch("src.runner._unstick_stale_issues"),
-        patch("src.runner.gh.list_prs", return_value=[]),
-        patch("src.runner.gh.list_open_issues", return_value=[issue]),
-        patch("src.runner.gh.remove_label"),
-        patch("src.runner.gh.add_label"),
-        patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y", 900)),
-        patch("src.runner._merge_issue", return_value="v7"),
-        patch("src.runner.plan_and_create_issues"),
-        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
-        patch("src.runner._check_health"),
-        patch("src.runner._git"),
-        patch("src.runner._log_event"),
-    ):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for p in [
+            patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+            patch("src.runner._clean_git_locks"),
+            patch("src.runner.cleanup_orphaned_worktrees"),
+            patch("src.runner.get_default_branch", return_value="main"),
+            patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
+            patch("src.runner._is_project_complete", return_value=False),
+            patch("src.runner._record_tick"),
+            patch("src.runner.ensure_labels"),
+            patch("src.runner._unstick_stale_issues"),
+            patch("src.runner._sweep_pr_status"),
+            patch("src.runner._prune_stale_remote_branches"),
+            patch("src.runner.gh.list_prs", return_value=[]),
+            patch("src.runner.gh.list_open_issues", return_value=[issue]),
+            patch("src.runner.gh.remove_label"),
+            patch("src.runner.gh.add_label"),
+            patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y", 900)),
+            patch("src.runner._merge_issue", return_value="v7"),
+            patch("src.runner.plan_and_create_issues"),
+            patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+            patch("src.runner._check_health"),
+            patch("src.runner._post_run_analysis", return_value=set()),
+            patch("src.runner._run_retrospective"),
+            patch("src.runner._git"),
+            patch("src.runner._log_event"),
+            patch("src.runner._prune_logs"),
+            patch("src.runner._load_run_state", return_value={}),
+            patch("src.runner._save_run_state"),
+        ]:
+            stack.enter_context(p)
         run("org/repo", issues_per_tick=1)
 
     assert len(captured_outcomes) == 1
@@ -538,27 +561,35 @@ def test_write_run_summary_called_when_no_issues_processed(tmp_path):
     def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
         summary_calls.append({"outcomes": outcomes, "planned": planned})
 
-    with (
-        patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
-        patch("src.runner._clean_git_locks"),
-        patch("src.runner.cleanup_orphaned_worktrees"),
-        patch("src.runner.get_default_branch", return_value="main"),
-        patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
-        patch("src.runner._is_project_complete", return_value=False),
-        patch("src.runner._record_tick"),
-        patch("src.runner.ensure_labels"),
-        patch("src.runner._unstick_stale_issues"),
-        patch("src.runner.gh.list_prs", return_value=[]),
-        patch("src.runner.gh.list_open_issues", return_value=[]),
-        patch("src.runner.gh.remove_label"),
-        patch("src.runner.plan_and_create_issues"),
-        patch("src.runner._write_run_summary", side_effect=fake_write_summary),
-        patch("src.runner._check_health"),
-        patch("src.runner._git"),
-        patch("src.runner._log_event"),
-        patch("src.runner._prune_logs"),
-        patch("src.runner._prune_stale_remote_branches"),
-    ):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        for p in [
+            patch("src.runner.ensure_repo_clone", return_value=Path("/fake")),
+            patch("src.runner._clean_git_locks"),
+            patch("src.runner.cleanup_orphaned_worktrees"),
+            patch("src.runner.get_default_branch", return_value="main"),
+            patch("src.runner._check_circuit_breaker", return_value=(None, "ok")),
+            patch("src.runner._is_project_complete", return_value=False),
+            patch("src.runner._record_tick"),
+            patch("src.runner.ensure_labels"),
+            patch("src.runner._unstick_stale_issues"),
+            patch("src.runner._sweep_pr_status"),
+            patch("src.runner._prune_stale_remote_branches"),
+            patch("src.runner.gh.list_prs", return_value=[]),
+            patch("src.runner.gh.list_open_issues", return_value=[]),
+            patch("src.runner.gh.remove_label"),
+            patch("src.runner.plan_and_create_issues"),
+            patch("src.runner._write_run_summary", side_effect=fake_write_summary),
+            patch("src.runner._check_health"),
+            patch("src.runner._post_run_analysis", return_value=set()),
+            patch("src.runner._run_retrospective"),
+            patch("src.runner._git"),
+            patch("src.runner._log_event"),
+            patch("src.runner._prune_logs"),
+            patch("src.runner._load_run_state", return_value={}),
+            patch("src.runner._save_run_state"),
+        ]:
+            stack.enter_context(p)
         run("org/repo", issues_per_tick=1)
 
     assert len(summary_calls) == 1
@@ -604,25 +635,26 @@ def test_write_run_summary_with_outcomes_no_no_issues_section():
 def test_prune_stale_remote_branches_deletes_merged():
     from pathlib import Path
 
-    ls_remote_output = (
-        "abc123\trefs/heads/issue-10/fix-bug\n"
-        "def456\trefs/heads/issue-11/add-feature\n"
-    )
     # Only issue-10/fix-bug appears in merged output
     merged_output = "  origin/main\n  origin/issue-10/fix-bug\n"
+    # Both branches exist on remote
+    branch_r_output = "  origin/issue-10/fix-bug\n  origin/issue-11/add-feature\n"
 
     git_calls = []
 
     def fake_git(args, repo_dir):
         git_calls.append(args)
-        if "ls-remote" in args:
-            return ls_remote_output
         if "branch -r --merged" in args:
             return merged_output
+        if "branch -r" in args:
+            return branch_r_output
         return ""
 
-    with patch("src.runner._git", side_effect=fake_git):
-        _prune_stale_remote_branches(Path("/fake"), "main")
+    with (
+        patch("src.runner._git", side_effect=fake_git),
+        patch("src.runner.gh.gh", return_value="[]"),
+    ):
+        _prune_stale_remote_branches(Path("/fake"), "main", "org/repo")
 
     delete_calls = [c for c in git_calls if "push origin --delete" in c]
     assert len(delete_calls) == 1
@@ -634,8 +666,11 @@ def test_prune_stale_remote_branches_deletes_merged():
 def test_prune_stale_remote_branches_no_remote_branches():
     from pathlib import Path
 
-    with patch("src.runner._git", return_value="") as mock_git:
-        _prune_stale_remote_branches(Path("/fake"), "main")
+    with (
+        patch("src.runner._git", return_value="") as mock_git,
+        patch("src.runner.gh.gh", return_value="[]"),
+    ):
+        _prune_stale_remote_branches(Path("/fake"), "main", "org/repo")
 
     # Only ls-remote should be called; no push --delete
     for call in mock_git.call_args_list:
@@ -644,29 +679,37 @@ def test_prune_stale_remote_branches_no_remote_branches():
 
 def test_prune_stale_remote_branches_deletes_abandoned():
     from pathlib import Path
+    import json as _json
 
-    ls_remote_output = (
-        "abc123\trefs/heads/issue-20/old-work\n"
-        "def456\trefs/heads/issue-21/in-progress\n"
-    )
     # Neither branch is merged into main
     merged_output = "  origin/main\n"
+    # Both branches exist on remote
+    branch_r_output = "  origin/issue-20/old-work\n  origin/issue-21/in-progress\n"
 
     git_calls = []
 
     def fake_git(args, repo_dir):
         git_calls.append(args)
-        if "ls-remote" in args:
-            return ls_remote_output
         if "branch -r --merged" in args:
             return merged_output
+        if "branch -r" in args:
+            return branch_r_output
         return ""
 
-    abandoned_issues = [{"number": 20, "title": "Old work", "labels": [{"name": "status:abandoned"}]}]
+    # Issue 20 is closed+abandoned, issue 21 is not
+    abandoned_json = _json.dumps([{"number": 20}])
+    done_json = _json.dumps([])
+
+    def fake_gh(cmd, **kwargs):
+        if "abandoned" in cmd:
+            return abandoned_json
+        if "done" in cmd:
+            return done_json
+        return "[]"
 
     with (
         patch("src.runner._git", side_effect=fake_git),
-        patch("src.runner.gh.list_open_issues", return_value=abandoned_issues),
+        patch("src.runner.gh.gh", side_effect=fake_gh),
     ):
         _prune_stale_remote_branches(Path("/fake"), "main", "org/repo")
 
@@ -680,20 +723,25 @@ def test_prune_stale_remote_branches_deletes_abandoned():
 def test_prune_stale_remote_branches_skips_invalid_branch_names():
     from pathlib import Path
 
-    ls_remote_output = "abc123\trefs/heads/issue-99/bad name!\n"
+    # branch -r returns the bad branch name
+    branch_r_output = "  origin/issue-99/bad name!\n"
+    merged_output = "  origin/issue-99/bad name!\n"
 
     git_calls = []
 
     def fake_git(args, repo_dir):
         git_calls.append(args)
-        if "ls-remote" in args:
-            return ls_remote_output
         if "branch -r --merged" in args:
-            return "  origin/issue-99/bad name!\n"
+            return merged_output
+        if "branch -r" in args:
+            return branch_r_output
         return ""
 
-    with patch("src.runner._git", side_effect=fake_git):
-        _prune_stale_remote_branches(Path("/fake"), "main")
+    with (
+        patch("src.runner._git", side_effect=fake_git),
+        patch("src.runner.gh.gh", return_value="[]"),
+    ):
+        _prune_stale_remote_branches(Path("/fake"), "main", "org/repo")
 
     assert not any("push origin --delete" in c for c in git_calls)
 
@@ -758,6 +806,8 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
             patch("src.runner._record_tick"),
             patch("src.runner.ensure_labels"),
             patch("src.runner._unstick_stale_issues"),
+            patch("src.runner._sweep_pr_status"),
+            patch("src.runner._prune_stale_remote_branches"),
             patch("src.runner.gh.list_prs", return_value=[]),
             patch("src.runner.gh.list_open_issues", return_value=[issue]),
             patch("src.runner.gh.remove_label"),
@@ -768,8 +818,13 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
             patch("src.runner.plan_and_create_issues"),
             patch("src.runner._write_run_summary", side_effect=fake_write_summary),
             patch("src.runner._check_health"),
+            patch("src.runner._post_run_analysis", return_value=set()),
+            patch("src.runner._run_retrospective"),
             patch("src.runner._git"),
             patch("src.runner._log_event"),
+            patch("src.runner._prune_logs"),
+            patch("src.runner._load_run_state", return_value={}),
+            patch("src.runner._save_run_state"),
         ]:
             stack.enter_context(p)
         run("org/repo", issues_per_tick=1)
@@ -793,11 +848,11 @@ def test_merge_issue_post_merge_label_failure_still_returns_version():
     issue = {"number": 66, "title": "Prune remote branches", "labels": []}
 
     with (
-        patch("src.runner._merge_branch", return_value="v42"),
-        patch("src.runner._log_event"),
-        patch("src.runner.gh.comment"),
-        patch("src.runner.gh.add_label", side_effect=RuntimeError("HTTP 401: Requires authentication")),
-        patch("src.runner.gh.close_issue"),
+        patch("src.solve._merge_branch", return_value="v42"),
+        patch("src.solve._log_event"),
+        patch("src.solve.gh.comment"),
+        patch("src.solve.gh.add_label", side_effect=RuntimeError("HTTP 401: Requires authentication")),
+        patch("src.solve.gh.close_issue"),
     ):
         result = _merge_issue("org/repo", issue, "issue-66/prune-branches", "BRANCH: issue-66/prune-branches",
                               Path("/fake"), "claude-opus-4-6", 600)
@@ -814,9 +869,11 @@ def test_merge_issue_conflict_resolves_string_outcome_returns_none(string_outcom
     issue = {"number": 7, "title": "Test issue", "labels": []}
 
     with (
-        patch("src.runner._merge_branch", side_effect=MergeConflict("conflict")),
-        patch("src.runner._git"),
-        patch("src.runner._solve_only", return_value=string_outcome),
+        patch("src.solve._merge_branch", side_effect=MergeConflict("conflict")),
+        patch("src.solve._resolve_conflicts_lightweight", return_value=False),
+        patch("src.solve._git"),
+        patch("src.solve._log_event"),
+        patch("src.solve._solve_only", return_value=string_outcome),
     ):
         result = _merge_issue("org/repo", issue, "issue-7/test", "BRANCH: issue-7/test",
                               Path("/fake"), "claude-opus-4-6", 600)
@@ -838,12 +895,12 @@ def test_solve_only_pr_mode_applies_needs_review_label():
     add_label_calls = []
 
     with (
-        patch("src.runner._build_issue_prompt", return_value="prompt"),
-        patch("src.runner.agents.solve_issue", return_value=_BRANCH_JSON),
-        patch("src.runner._create_pr"),
-        patch("src.runner.gh.comment"),
-        patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
-        patch("src.runner._log_event"),
+        patch("src.solve._build_issue_prompt", return_value="prompt"),
+        patch("src.solve.agents.solve_issue", return_value=_BRANCH_JSON),
+        patch("src.solve._create_pr"),
+        patch("src.solve.gh.comment"),
+        patch("src.solve.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),
+        patch("src.solve._log_event"),
     ):
         result = _solve_only("org/repo", issue, Path("/fake"), auto_merge=False,
                              model="claude-opus-4-6")
@@ -861,12 +918,12 @@ def test_solve_only_pr_mode_create_pr_failure_posts_comment_and_labels():
     issue = {"number": 42, "title": "Add feature Z", "labels": []}
 
     with (
-        patch("src.runner._build_issue_prompt", return_value="prompt"),
-        patch("src.runner.agents.solve_issue", return_value=_BRANCH_JSON),
-        patch("src.runner._create_pr", return_value=False),
-        patch("src.runner.gh.comment"),
-        patch("src.runner.gh.add_label") as mock_label,
-        patch("src.runner._log_event"),
+        patch("src.solve._build_issue_prompt", return_value="prompt"),
+        patch("src.solve.agents.solve_issue", return_value=_BRANCH_JSON),
+        patch("src.solve._create_pr", return_value=False),
+        patch("src.solve.gh.comment"),
+        patch("src.solve.gh.add_label") as mock_label,
+        patch("src.solve._log_event"),
     ):
         with pytest.raises(RuntimeError, match="PR creation failed"):
             _solve_only("org/repo", issue, Path("/fake"), auto_merge=False, model="claude-opus-4-6")
@@ -1072,12 +1129,12 @@ def test_plan_includes_guardrails_for_external_repo(tmp_path):
         return False
 
     with (
-        patch("src.runner.gh.list_open_issues", return_value=[]),
-        patch("src.runner.gh.gh", return_value=_json.dumps([])),
-        patch("src.runner._git", return_value=""),
-        patch("src.runner.load_skill", return_value=""),
-        patch("src.runner.agents.plan_next", side_effect=fake_plan_next),
-        patch("src.runner._AGENT_ROOT", tmp_path),
+        patch("src.planner.gh.list_open_issues", return_value=[]),
+        patch("src.planner.gh.gh", return_value=_json.dumps([])),
+        patch("src.planner._git", return_value=""),
+        patch("src.planner.load_skill", return_value=""),
+        patch("src.planner.agents.plan_next", side_effect=fake_plan_next),
+        patch("src.planner._AGENT_ROOT", tmp_path),
         patch("pathlib.Path.exists", fake_exists),
         patch("pathlib.Path.read_text", return_value="Build a step tracker"),
         patch("pathlib.Path.resolve", lambda self: self),
@@ -1118,14 +1175,14 @@ def test_plan_without_project_md_only_closes():
         return False
 
     with (
-        patch("src.runner.gh.list_open_issues", return_value=open_issues),
-        patch("src.runner.gh.gh", return_value=_json.dumps([])),
-        patch("src.runner._git", return_value=""),
-        patch("src.runner.load_skill", return_value=""),
-        patch("src.runner.agents.plan_next", return_value=_json.dumps(plan_response)),
-        patch("src.runner.gh.create_issue", side_effect=fake_create_issue),
-        patch("src.runner.gh.close_issue", side_effect=fake_close_issue),
-        patch("src.runner.gh.comment"),
+        patch("src.planner.gh.list_open_issues", return_value=open_issues),
+        patch("src.planner.gh.gh", return_value=_json.dumps([])),
+        patch("src.planner._git", return_value=""),
+        patch("src.planner.load_skill", return_value=""),
+        patch("src.planner.agents.plan_next", return_value=_json.dumps(plan_response)),
+        patch("src.planner.gh.create_issue", side_effect=fake_create_issue),
+        patch("src.planner.gh.close_issue", side_effect=fake_close_issue),
+        patch("src.planner.gh.comment"),
         patch("pathlib.Path.exists", fake_exists),
     ):
         plan_and_create_issues("org/repo", Path("/fake"), max_open_issues=30)
@@ -1148,11 +1205,11 @@ def test_plan_with_rules_includes_rules_in_context():
         return _json.dumps({"close": [], "create": []})
 
     with (
-        patch("src.runner.gh.list_open_issues", return_value=[]),
-        patch("src.runner.gh.gh", return_value=_json.dumps([])),
-        patch("src.runner._git", return_value=""),
-        patch("src.runner.load_skill", return_value=""),
-        patch("src.runner.agents.plan_next", side_effect=fake_plan_next),
+        patch("src.planner.gh.list_open_issues", return_value=[]),
+        patch("src.planner.gh.gh", return_value=_json.dumps([])),
+        patch("src.planner._git", return_value=""),
+        patch("src.planner.load_skill", return_value=""),
+        patch("src.planner.agents.plan_next", side_effect=fake_plan_next),
         patch("pathlib.Path.exists", return_value=True),
         patch("pathlib.Path.read_text", return_value="Build a step tracker"),
     ):
@@ -1297,8 +1354,8 @@ def test_post_run_analysis_all_same_type_skips_autofix():
         {"number": 1, "title": "T1", "outcome": "failed", "reason": "timed out after 600s"},
         {"number": 2, "title": "T2", "outcome": "failed", "reason": "timed out after 600s"},
     ]
-    with patch("src.runner._handle_repeated_timeout"), \
-         patch("src.runner._read_recent_events", return_value=[]):
+    with patch("src.health._handle_repeated_timeout"), \
+         patch("src.health._read_recent_events", return_value=[]):
         handled = _post_run_analysis("org/repo", outcomes)
     assert 1 in handled
     assert 2 in handled
@@ -1309,7 +1366,7 @@ def test_post_run_analysis_unknown_triggers_analysis():
         {"number": i, "title": f"T{i}", "outcome": "failed", "reason": "weird error"}
         for i in range(3)
     ]
-    with patch("src.runner._analyze_novel_failures") as mock_analyze:
+    with patch("src.health._analyze_novel_failures") as mock_analyze:
         _post_run_analysis("org/repo", outcomes)
     mock_analyze.assert_called_once()
 
@@ -1319,7 +1376,7 @@ def test_post_run_analysis_fewer_than_3_unknowns_no_analysis():
         {"number": 1, "title": "T1", "outcome": "failed", "reason": "weird error"},
         {"number": 2, "title": "T2", "outcome": "failed", "reason": "weird error"},
     ]
-    with patch("src.runner._analyze_novel_failures") as mock_analyze:
+    with patch("src.health._analyze_novel_failures") as mock_analyze:
         _post_run_analysis("org/repo", outcomes)
     mock_analyze.assert_not_called()
 
@@ -1327,8 +1384,8 @@ def test_post_run_analysis_fewer_than_3_unknowns_no_analysis():
 # ── _read_recent_events ──────────────────────────────────────────────────────
 
 def test_read_recent_events_filters_by_number(tmp_path, monkeypatch):
-    import src.runner as runner_mod
-    monkeypatch.setattr(runner_mod, "_AGENT_ROOT", tmp_path)
+    import src.health as health_mod
+    monkeypatch.setattr(health_mod, "_AGENT_ROOT", tmp_path)
     log_dir = tmp_path / "logs" / "org_repo"
     log_dir.mkdir(parents=True)
     events_file = log_dir / "events.jsonl"
@@ -1356,7 +1413,7 @@ def test_check_health_skips_handled_issues():
         {"number": 1, "title": "T1", "outcome": "failed", "reason": "timed out", "labels": []},
         {"number": 2, "title": "T2", "outcome": "failed", "reason": "unknown", "labels": []},
     ]
-    with patch("src.runner.gh") as mock_gh:
+    with patch("src.health.gh") as mock_gh:
         mock_gh.gh.return_value = "[]"
         _check_health("org/repo", outcomes, handled_issues={1})
     if mock_gh.create_issue.called:
@@ -1420,7 +1477,7 @@ def test_analyze_for_retry_single_failure_no_opus():
     assert "timeout" in result
 
 
-@patch("src.runner.ask")
+@patch("src.solve.ask")
 def test_analyze_for_retry_multiple_failures_calls_opus(mock_ask):
     mock_ask.return_value = (
         "ROOT CAUSE: Circular dependency between modules\n"
@@ -1436,7 +1493,7 @@ def test_analyze_for_retry_multiple_failures_calls_opus(mock_ask):
     assert "ROOT CAUSE" in result
 
 
-@patch("src.runner.ask", side_effect=RuntimeError("timeout"))
+@patch("src.solve.ask", side_effect=RuntimeError("timeout"))
 def test_analyze_for_retry_opus_failure_falls_back(mock_ask):
     failures = ["❌ Failed: error A", "❌ Failed: error B"]
     result = _analyze_for_retry(1, "Fix", "body", failures)
@@ -1445,8 +1502,8 @@ def test_analyze_for_retry_opus_failure_falls_back(mock_ask):
 
 # ── _analyze_abandoned_issue ──────────────────────────────────────────────────
 
-@patch("src.runner.ask")
-@patch("src.runner.gh")
+@patch("src.solve.ask")
+@patch("src.solve.gh")
 def test_analyze_abandoned_creates_followup(mock_gh, mock_ask):
     mock_gh.get_issue.return_value = {
         "body": "Extract merge.py from runner.py",
@@ -1473,8 +1530,8 @@ def test_analyze_abandoned_creates_followup(mock_gh, mock_ask):
     assert "priority:high" in created_labels
 
 
-@patch("src.runner.ask")
-@patch("src.runner.gh")
+@patch("src.solve.ask")
+@patch("src.solve.gh")
 def test_analyze_abandoned_skip_no_followup(mock_gh, mock_ask):
     mock_gh.get_issue.return_value = {
         "body": "Some task",
@@ -1492,8 +1549,8 @@ def test_analyze_abandoned_skip_no_followup(mock_gh, mock_ask):
     assert "no longer relevant" in comment_body
 
 
-@patch("src.runner.ask")
-@patch("src.runner.gh")
+@patch("src.solve.ask")
+@patch("src.solve.gh")
 def test_analyze_abandoned_no_failure_comments_skips(mock_gh, mock_ask):
     mock_gh.get_issue.return_value = {
         "body": "Some task",
@@ -1506,8 +1563,8 @@ def test_analyze_abandoned_no_failure_comments_skips(mock_gh, mock_ask):
     mock_gh.create_issue.assert_not_called()
 
 
-@patch("src.runner.ask")
-@patch("src.runner.gh")
+@patch("src.solve.ask")
+@patch("src.solve.gh")
 def test_analyze_abandoned_deduplicates(mock_gh, mock_ask):
     mock_gh.get_issue.return_value = {
         "body": "Some task",
@@ -1521,8 +1578,8 @@ def test_analyze_abandoned_deduplicates(mock_gh, mock_ask):
     mock_gh.create_issue.assert_not_called()
 
 
-@patch("src.runner.ask", side_effect=RuntimeError("API error"))
-@patch("src.runner.gh")
+@patch("src.solve.ask", side_effect=RuntimeError("API error"))
+@patch("src.solve.gh")
 def test_analyze_abandoned_opus_error_handled(mock_gh, mock_ask):
     mock_gh.get_issue.return_value = {
         "body": "Some task",
@@ -1559,7 +1616,7 @@ def test_get_diff_stat_error_returns_zero(mock_git):
 
 # ── _resolve_conflicts_lightweight ────────────────────────────────────────────
 
-@patch("src.runner.subprocess.run")
+@patch("src.solve.subprocess.run")
 @patch("src.claude.cleanup_worktree")
 @patch("src.claude.create_worktree", return_value="/tmp/agent-wt-test")
 def test_resolve_conflicts_no_conflict(mock_wt, mock_cleanup, mock_run):
@@ -1570,7 +1627,7 @@ def test_resolve_conflicts_no_conflict(mock_wt, mock_cleanup, mock_run):
     mock_cleanup.assert_called_once()
 
 
-@patch("src.runner.subprocess.run")
+@patch("src.solve.subprocess.run")
 @patch("src.claude.cleanup_worktree")
 @patch("src.claude.create_worktree", return_value="/tmp/agent-wt-test")
 def test_resolve_conflicts_exception_returns_false(mock_wt, mock_cleanup, mock_run):
@@ -1591,8 +1648,8 @@ def test_execute_retrospective_tune_action():
 
     actions = [{"type": "tune", "key": "timeout_multiplier", "value": 1.8, "reason": "too slow"}]
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state", side_effect=fake_save),
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state", side_effect=fake_save),
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1607,8 +1664,8 @@ def test_execute_retrospective_tune_rejects_invalid_key():
 
     actions = [{"type": "tune", "key": "evil_key", "value": "bad"}]
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state", side_effect=fake_save),
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state", side_effect=fake_save),
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1620,10 +1677,10 @@ def test_execute_retrospective_create_issue():
     actions = [{"type": "create_issue", "title": "Fix timeout propagation",
                 "body": "Details here", "priority": "high"}]
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state"),
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.create_issue", return_value=42) as mock_create,
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state"),
+        patch("src.retrospective.gh.gh", return_value="[]"),
+        patch("src.retrospective.gh.create_issue", return_value=42) as mock_create,
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1637,10 +1694,10 @@ def test_execute_retrospective_create_issue_dedup():
                 "body": "Details here", "priority": "high"}]
     existing = '[{"title": "Fix timeout propagation"}]'
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state"),
-        patch("src.runner.gh.gh", return_value=existing),
-        patch("src.runner.gh.create_issue") as mock_create,
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state"),
+        patch("src.retrospective.gh.gh", return_value=existing),
+        patch("src.retrospective.gh.create_issue") as mock_create,
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1664,12 +1721,12 @@ def test_execute_retrospective_decompose():
         return num
 
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state"),
-        patch("src.runner.gh.create_issue", side_effect=fake_create),
-        patch("src.runner.gh.comment"),
-        patch("src.runner.gh.add_label") as mock_label,
-        patch("src.runner.gh.close_issue") as mock_close,
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state"),
+        patch("src.retrospective.gh.create_issue", side_effect=fake_create),
+        patch("src.retrospective.gh.comment"),
+        patch("src.retrospective.gh.add_label") as mock_label,
+        patch("src.retrospective.gh.close_issue") as mock_close,
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1682,10 +1739,10 @@ def test_execute_retrospective_flag():
     """flag action adds needs-human label."""
     actions = [{"type": "flag", "issue_number": 83, "reason": "Needs architecture decision"}]
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state"),
-        patch("src.runner.gh.add_label") as mock_label,
-        patch("src.runner.gh.comment"),
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state"),
+        patch("src.retrospective.gh.add_label") as mock_label,
+        patch("src.retrospective.gh.comment"),
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1700,8 +1757,8 @@ def test_execute_retrospective_sequence():
 
     actions = [{"type": "sequence", "issue_numbers": [93, 94], "reason": "Both modify runner.py"}]
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state", side_effect=fake_save),
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state", side_effect=fake_save),
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1720,8 +1777,8 @@ def test_execute_retrospective_caps_at_5_actions():
         saved.update(state)
 
     with (
-        patch("src.runner._load_run_state", return_value={}),
-        patch("src.runner._save_run_state", side_effect=fake_save),
+        patch("src.retrospective._load_run_state", return_value={}),
+        patch("src.retrospective._save_run_state", side_effect=fake_save),
     ):
         _execute_retrospective_actions("org/repo", actions)
 
@@ -1731,7 +1788,7 @@ def test_execute_retrospective_caps_at_5_actions():
 
 def test_run_retrospective_skips_on_empty_outcomes():
     """No retrospective when there are no outcomes."""
-    with patch("src.runner.ask") as mock_ask:
+    with patch("src.retrospective.ask") as mock_ask:
         _run_retrospective("org/repo", [])
     mock_ask.assert_not_called()
 
@@ -1742,13 +1799,14 @@ def test_run_retrospective_calls_opus_and_executes():
     opus_response = '{"analysis": "All good", "actions": [{"type": "tune", "key": "timeout_multiplier", "value": 1.2, "reason": "test"}]}'
 
     with (
-        patch("src.runner._collect_run_signals", return_value={
+        patch("src.retrospective._collect_run_signals", return_value={
             "outcomes": outcomes, "events": [], "recent_summaries": [],
             "tuning": {}, "open_issues": [],
         }),
-        patch("src.runner.ask", return_value=opus_response) as mock_ask,
-        patch("src.runner._execute_retrospective_actions") as mock_exec,
-        patch("src.runner._log_event"),
+        patch("src.retrospective.ask", return_value=opus_response) as mock_ask,
+        patch("src.retrospective._execute_retrospective_actions") as mock_exec,
+        patch("src.retrospective._log_event"),
+        patch("src.retrospective.load_skill", return_value=""),
     ):
         _run_retrospective("org/repo", outcomes)
 
@@ -1765,13 +1823,14 @@ def test_run_retrospective_handles_malformed_json():
     outcomes = [{"number": 1, "title": "Test", "outcome": "failed", "reason": "timeout"}]
 
     with (
-        patch("src.runner._collect_run_signals", return_value={
+        patch("src.retrospective._collect_run_signals", return_value={
             "outcomes": outcomes, "events": [], "recent_summaries": [],
             "tuning": {}, "open_issues": [],
         }),
-        patch("src.runner.ask", return_value="not json at all"),
-        patch("src.runner._execute_retrospective_actions") as mock_exec,
-        patch("src.runner._log_event"),
+        patch("src.retrospective.ask", return_value="not json at all"),
+        patch("src.retrospective._execute_retrospective_actions") as mock_exec,
+        patch("src.retrospective._log_event"),
+        patch("src.retrospective.load_skill", return_value=""),
     ):
         _run_retrospective("org/repo", outcomes)
 
