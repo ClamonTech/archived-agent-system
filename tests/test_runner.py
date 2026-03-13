@@ -15,7 +15,6 @@ from src.runner import (
     _check_health,
     _unstick_stale_issues,
     _sweep_pr_status,
-    _prune_logs,
     _prune_stale_remote_branches,
     _build_issue_prompt,
     _detect_repo_context,
@@ -39,6 +38,7 @@ from src.runner import (
     _resolve_conflicts_lightweight,
     MergeConflict,
 )
+from src.logging_utils import _prune_logs
 
 
 # ── _extract_branch ───────────────────────────────────────────────────────────
@@ -402,7 +402,7 @@ def test_unstick_stale_issues_resets_old_in_progress():
 # ── _prune_logs ───────────────────────────────────────────────────────────────
 
 def test_prune_logs_removes_old_run_summaries(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     runs_dir = tmp_path / "logs" / "runs"
     runs_dir.mkdir(parents=True)
 
@@ -423,7 +423,7 @@ def test_prune_logs_removes_old_run_summaries(tmp_path, monkeypatch):
 
 
 def test_prune_logs_truncates_large_events_jsonl(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     repo_log_dir = tmp_path / "logs" / "org_repo"
     repo_log_dir.mkdir(parents=True)
     events_path = repo_log_dir / "events.jsonl"
@@ -436,12 +436,12 @@ def test_prune_logs_truncates_large_events_jsonl(tmp_path, monkeypatch):
 
     _prune_logs("org/repo")
 
-    import src.runner as runner_mod
-    assert events_path.stat().st_size <= runner_mod._EVENTS_MAX_BYTES
+    import src.logging_utils as logging_utils_mod
+    assert events_path.stat().st_size <= logging_utils_mod._EVENTS_MAX_BYTES
 
 
 def test_prune_logs_keeps_small_events_jsonl(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     repo_log_dir = tmp_path / "logs" / "org_repo"
     repo_log_dir.mkdir(parents=True)
     events_path = repo_log_dir / "events.jsonl"
@@ -453,7 +453,7 @@ def test_prune_logs_keeps_small_events_jsonl(tmp_path, monkeypatch):
 
 
 def test_prune_logs_removes_old_issue_dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     repo_log_dir = tmp_path / "logs" / "org_repo"
     repo_log_dir.mkdir(parents=True)
 
@@ -475,7 +475,7 @@ def test_prune_logs_removes_old_issue_dirs(tmp_path, monkeypatch):
 
 
 def test_prune_logs_ignores_missing_dirs(tmp_path, monkeypatch):
-    monkeypatch.setattr("src.runner._AGENT_ROOT", tmp_path)
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     # Should not raise even when logs dirs don't exist
     _prune_logs("org/repo")
 
@@ -562,7 +562,7 @@ def test_write_run_summary_called_when_no_issues_processed(tmp_path):
 def test_write_run_summary_no_outcomes_shows_section():
     """Planning-only runs should include the '## ℹ️ No issues processed' section."""
     from datetime import datetime, timezone
-    from src.runner import _write_run_summary
+    from src.logging_utils import _write_run_summary
 
     started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
     result = _write_run_summary("org/repo", started_at, 10.0, [], [])
@@ -578,7 +578,7 @@ def test_write_run_summary_no_outcomes_shows_section():
 def test_write_run_summary_with_outcomes_no_no_issues_section():
     """Runs with outcomes should NOT show the no-issues-processed section."""
     from datetime import datetime, timezone
-    from src.runner import _write_run_summary
+    from src.logging_utils import _write_run_summary
 
     started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
     outcomes = [{"number": 1, "title": "Fix bug", "outcome": "solved"}]
@@ -953,7 +953,7 @@ def test_solve_only_pr_mode_create_pr_failure_posts_comment_and_labels():
 def test_write_run_summary_pr_created_shown_in_awaiting_review():
     """pr-created outcomes must appear under '## 👀 Awaiting review', not '## ⏭ Other'."""
     from datetime import datetime, timezone
-    from src.runner import _write_run_summary
+    from src.logging_utils import _write_run_summary
 
     started_at = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
     outcomes = [{"number": 42, "title": "Add feature Z", "outcome": "pr-created"}]

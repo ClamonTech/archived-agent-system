@@ -29,6 +29,7 @@ from src.agents import ClaudeQuotaError
 from src.claude import ask, load_skill, ensure_repo_clone, get_default_branch, repo_git_lock, cleanup_orphaned_worktrees, _git
 from src.merge import _merge_branch, _create_pr, _run_smoke_tests, MergeConflict, _rebase_branch, MAX_CHANGED_FILES, MAX_CHANGED_LINES
 from src.diff_security import _check_diff_size, DiffTooLarge, DiffSuspicious, _INJECTION_PATTERNS
+from src.logging_utils import _log_event, _read_log_tail, _detect_stuck_agent, _write_run_summary, _prune_logs
 from src.state import (
     load_run_state, save_run_state,
     ALL_STATUS_LABELS, LABEL_IN_PROGRESS, LABEL_DONE, LABEL_RETRY, LABEL_ABANDONED, LABEL_REVIEW,
@@ -52,59 +53,6 @@ LABEL_AUTOFIX = "autofix"
 LABEL_AGENT = "agent-created"
 
 MAX_RETRIES = 3
-
-# Stuck agent detection: patterns in log tail that indicate a loop
-_STUCK_PATTERNS = [
-    r'(?i)(trying again|retrying|attempt \d+.*attempt \d+)',
-    r'(?i)(same error|still failing|no progress)',
-]
-
-
-def _detect_stuck_agent(log_path: Path) -> bool:
-    """Check agent log for signs of a stuck loop. Returns True if stuck."""
-    tail = _read_log_tail(log_path, n=50)
-    if not tail:
-        return False
-
-    # Check for explicit stuck patterns
-    for pattern in _STUCK_PATTERNS:
-        if re.search(pattern, tail):
-            return True
-
-    # Check for repeated lines (same output appearing 3+ times = loop)
-    lines = [l.strip() for l in tail.splitlines() if l.strip() and len(l.strip()) > 20]
-    if len(lines) >= 6:
-        from collections import Counter
-        counts = Counter(lines)
-        most_common_count = counts.most_common(1)[0][1] if counts else 0
-        if most_common_count >= 3:
-            return True
-
-    return False
-
-
-# ── Agent logging helpers ─────────────────────────────────────────────────────
-
-def _read_log_tail(log_path: Path, n: int = 30) -> str:
-    """Return the last n lines of a log file, or empty string if unavailable."""
-    try:
-        lines = log_path.read_text().splitlines()
-        return "\n".join(lines[-n:]) if lines else ""
-    except Exception:
-        return ""
-
-
-def _log_event(repo: str, event_type: str, data: dict):
-    """Append a JSON-lines structured event to logs/{repo_slug}/events.jsonl."""
-    try:
-        log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_")
-        log_dir.mkdir(parents=True, exist_ok=True)
-        entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event_type, **data}
-        with open(log_dir / "events.jsonl", "a") as f:
-            f.write(json.dumps(entry) + "\n")
-    except Exception:
-        pass
-
 
 # ── Labels ───────────────────────────────────────────────────────────────────
 
@@ -1221,131 +1169,6 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         logger.info(f"Planning: created {created}, skipped {skipped} issues")
     else:
         logger.info(f"Planning: created {created} follow-up issues")
-
-
-# ── Run summary ──────────────────────────────────────────────────────────────
-
-def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
-                       outcomes: list[dict], planned_issues: list[dict]) -> Path:
-    """Write a timestamped markdown summary of the run to logs/runs/."""
-    logs_dir = Path(__file__).resolve().parent.parent / "logs" / "runs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-
-    ts = started_at.strftime("%Y-%m-%dT%H-%M-%S")
-    repo_slug = repo.replace("/", "_")
-    summary_path = logs_dir / f"{ts}_{repo_slug}.md"
-
-    solved = [o for o in outcomes if o["outcome"] == "solved"]
-    failed = [o for o in outcomes if o["outcome"] == "failed"]
-    no_code = [o for o in outcomes if o["outcome"] == "no-code"]
-    pr_created = [o for o in outcomes if o["outcome"] == "pr-created"]
-    skipped = [o for o in outcomes if o["outcome"] not in ("solved", "failed", "no-code", "pr-created")]
-
-    lines = [
-        f"# Run Summary: {repo}",
-        f"",
-        f"**Started:** {started_at.strftime('%Y-%m-%d %H:%M:%S UTC')}  ",
-        f"**Duration:** {duration_s:.0f}s  ",
-        f"**Issues processed:** {len(outcomes)}  ",
-        f"",
-    ]
-
-    if not outcomes:
-        lines += ["## ℹ️ No issues processed", "", "_No issues were eligible this tick (all in-progress, repo empty, etc.)._", ""]
-
-    if solved:
-        lines += ["## ✅ Solved", ""]
-        for o in solved:
-            version_str = f" → `{o['version']}`" if o.get("version") else ""
-            lines.append(f"- #{o['number']}: {o['title']}{version_str}")
-        lines.append("")
-
-    if no_code:
-        lines += ["## 📝 No-code completed", ""]
-        for o in no_code:
-            lines.append(f"- #{o['number']}: {o['title']}")
-        lines.append("")
-
-    if pr_created:
-        lines += ["## 👀 Awaiting review", ""]
-        for o in pr_created:
-            lines.append(f"- #{o['number']}: {o['title']}")
-        lines.append("")
-
-    if failed:
-        lines += ["## ❌ Failed / Retrying", ""]
-        for o in failed:
-            reason = o.get("reason", "")
-            lines.append(f"- #{o['number']}: {o['title']}" + (f" — {reason[:120]}" if reason else ""))
-        lines.append("")
-
-    if skipped:
-        lines += ["## ⏭ Other", ""]
-        for o in skipped:
-            lines.append(f"- #{o['number']}: {o['title']} ({o['outcome']})")
-        lines.append("")
-
-    if planned_issues:
-        lines += ["## 🗺 Planned issues", ""]
-        for p in planned_issues:
-            lines.append(f"- #{p['number']}: {p['title']}")
-        lines.append("")
-
-    summary_path.write_text("\n".join(lines))
-    logger.info(f"Run summary written: {summary_path}")
-    return summary_path
-
-
-# ── Log pruning ──────────────────────────────────────────────────────────────
-
-_LOG_RUNS_MAX_AGE_DAYS = 7
-_LOG_ISSUE_DIR_MAX_AGE_DAYS = 14
-_EVENTS_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
-
-
-def _prune_logs(repo: str):
-    """Remove old log files to prevent unbounded disk growth."""
-    now = time.time()
-    logs_root = _AGENT_ROOT / "logs"
-
-    # Delete logs/runs/*.md older than 7 days
-    runs_dir = logs_root / "runs"
-    if runs_dir.exists():
-        cutoff = now - _LOG_RUNS_MAX_AGE_DAYS * 86400
-        for f in runs_dir.glob("*.md"):
-            try:
-                if os.stat(f).st_mtime < cutoff:
-                    f.unlink()
-            except OSError:
-                pass
-
-    repo_slug = repo.replace("/", "_")
-    repo_log_dir = logs_root / repo_slug
-    if not repo_log_dir.exists():
-        return
-
-    # Truncate events.jsonl if it exceeds 10 MB (keep last 10 MB)
-    events_path = repo_log_dir / "events.jsonl"
-    if events_path.exists():
-        try:
-            size = os.stat(events_path).st_size
-            if size > _EVENTS_MAX_BYTES:
-                data = events_path.read_bytes()
-                events_path.write_bytes(data[-_EVENTS_MAX_BYTES:])
-        except OSError:
-            pass
-
-    # Remove per-issue log dirs older than 14 days
-    cutoff = now - _LOG_ISSUE_DIR_MAX_AGE_DAYS * 86400
-    for entry in repo_log_dir.iterdir():
-        if not entry.is_dir() or not entry.name.isdigit():
-            continue
-        try:
-            if os.stat(entry).st_mtime < cutoff:
-                import shutil
-                shutil.rmtree(entry)
-        except OSError:
-            pass
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
