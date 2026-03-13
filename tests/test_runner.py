@@ -1,4 +1,5 @@
 """Tests for src/runner.py — pure logic only, no network or git calls."""
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -35,6 +36,10 @@ from src.runner import (
     _read_recent_events,
     _analyze_for_retry,
     _analyze_abandoned_issue,
+    _rebase_branch,
+    _get_diff_stat,
+    _resolve_conflicts_lightweight,
+    MergeConflict,
 )
 
 
@@ -1773,3 +1778,75 @@ def test_analyze_abandoned_opus_error_handled(mock_gh, mock_ask):
     _analyze_abandoned_issue("org/repo", 3, "Some task")
 
     mock_gh.create_issue.assert_not_called()
+
+
+# ── _rebase_branch ────────────────────────────────────────────────────────────
+
+@patch("src.runner._git")
+def test_rebase_branch_success(mock_git):
+    mock_git.return_value = ""
+    result = _rebase_branch("issue-1/fix", Path("/repo"), "main")
+    assert result is True
+    calls = [c[0][0] for c in mock_git.call_args_list]
+    assert "checkout issue-1/fix" in calls
+    assert "rebase origin/main" in calls
+    assert any("push origin issue-1/fix" in c for c in calls)
+    assert "checkout main" in calls
+
+
+@patch("src.runner._git")
+def test_rebase_branch_conflict_aborts(mock_git):
+    def side_effect(cmd, *args, **kwargs):
+        if "rebase" in cmd:
+            raise RuntimeError("conflict")
+        return ""
+    mock_git.side_effect = side_effect
+    result = _rebase_branch("issue-1/fix", Path("/repo"), "main")
+    assert result is False
+
+
+# ── _get_diff_stat ────────────────────────────────────────────────────────────
+
+@patch("src.runner._git")
+def test_get_diff_stat_parses_output(mock_git):
+    mock_git.return_value = " 3 files changed, 50 insertions(+), 10 deletions(-)"
+    result = _get_diff_stat("issue-1/fix", Path("/repo"), "main")
+    assert result == 60
+
+
+@patch("src.runner._git")
+def test_get_diff_stat_insertions_only(mock_git):
+    mock_git.return_value = " 1 file changed, 25 insertions(+)"
+    result = _get_diff_stat("issue-1/fix", Path("/repo"), "main")
+    assert result == 25
+
+
+@patch("src.runner._git")
+def test_get_diff_stat_error_returns_zero(mock_git):
+    mock_git.side_effect = RuntimeError("git failed")
+    result = _get_diff_stat("issue-1/fix", Path("/repo"), "main")
+    assert result == 0
+
+
+# ── _resolve_conflicts_lightweight ────────────────────────────────────────────
+
+@patch("src.runner.subprocess.run")
+@patch("src.claude.cleanup_worktree")
+@patch("src.claude.create_worktree", return_value="/tmp/agent-wt-test")
+def test_resolve_conflicts_no_conflict(mock_wt, mock_cleanup, mock_run):
+    """If merge succeeds without conflict, commit and push."""
+    mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+    result = _resolve_conflicts_lightweight("org/repo", "branch", Path("/repo"), "main", "sonnet", 600)
+    assert result is True
+    mock_cleanup.assert_called_once()
+
+
+@patch("src.runner.subprocess.run")
+@patch("src.claude.cleanup_worktree")
+@patch("src.claude.create_worktree", return_value="/tmp/agent-wt-test")
+def test_resolve_conflicts_exception_returns_false(mock_wt, mock_cleanup, mock_run):
+    """On exception, returns False and cleans up."""
+    mock_run.side_effect = RuntimeError("something broke")
+    result = _resolve_conflicts_lightweight("org/repo", "branch", Path("/repo"), "main", "sonnet", 600)
+    assert result is False
+    mock_cleanup.assert_called_once()

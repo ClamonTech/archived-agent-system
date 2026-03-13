@@ -199,6 +199,38 @@ def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
     return True
 
 
+def _rebase_branch(branch: str, repo_dir: Path, default_branch: str = "main") -> bool:
+    """Rebase a remote branch onto latest default_branch. Returns True if clean, False on conflict."""
+    try:
+        _git(f"checkout {branch}", repo_dir)
+        _git(f"rebase origin/{default_branch}", repo_dir)
+        _git(f"push origin {branch} --force-with-lease", repo_dir)
+        _git(f"checkout {default_branch}", repo_dir)
+        return True
+    except RuntimeError:
+        try:
+            _git("rebase --abort", repo_dir)
+        except RuntimeError:
+            pass
+        try:
+            _git(f"checkout {default_branch}", repo_dir)
+        except RuntimeError:
+            pass
+        return False
+
+
+def _get_diff_stat(branch: str, repo_dir: Path, default_branch: str = "main") -> int:
+    """Return total lines changed (added + removed) for a branch vs default_branch."""
+    try:
+        out = _git(f"diff --shortstat origin/{default_branch}...origin/{branch}", repo_dir)
+        # "3 files changed, 50 insertions(+), 10 deletions(-)"
+        import re as _re
+        nums = _re.findall(r'(\d+) insertion|(\d+) deletion', out)
+        return sum(int(a or 0) + int(b or 0) for a, b in nums)
+    except (RuntimeError, ValueError):
+        return 0
+
+
 def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main",
                   max_changed_files: int = MAX_CHANGED_FILES,
                   max_changed_lines: int = MAX_CHANGED_LINES,
@@ -210,6 +242,12 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     _git(f"checkout {default_branch}", repo_dir)
     _git(f"pull origin {default_branch}", repo_dir)
     _git("reset --hard HEAD", repo_dir)
+
+    # Try rebasing branch onto latest main first — handles the common case
+    # where agents touched different files but branched from an older main.
+    rebased = _rebase_branch(branch, repo_dir, default_branch)
+    if not rebased:
+        logger.info(f"  [rebase failed] {branch} — falling through to squash merge")
 
     try:
         _git(f"merge origin/{branch} --squash", repo_dir)
@@ -801,6 +839,96 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     return (branch, raw)
 
 
+def _resolve_conflicts_lightweight(repo: str, branch: str, repo_dir: Path,
+                                   default_branch: str, model: str,
+                                   agent_timeout: int) -> bool:
+    """Try to resolve merge conflicts with a focused agent session.
+
+    Checks out the branch, attempts a merge of default_branch into it,
+    and if there are conflicts, launches a lightweight agent to resolve
+    just the conflict markers. Returns True if resolved and pushed."""
+    from src.claude import create_worktree, cleanup_worktree  # noqa: F811
+
+    worktree_path = None
+    try:
+        worktree_path = create_worktree(repo_dir, branch)
+
+        # Attempt merge of main into the branch (in the worktree)
+        result = subprocess.run(
+            ["git", "merge", f"origin/{default_branch}", "--no-commit"],
+            cwd=worktree_path, capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode == 0:
+            # No conflict after all — commit and push
+            subprocess.run(
+                ["git", "commit", "-m", f"🔀 merge {default_branch} into {branch}"],
+                cwd=worktree_path, capture_output=True, text=True, timeout=30,
+            )
+            subprocess.run(
+                ["git", "push", "origin", f"HEAD:{branch}"],
+                cwd=worktree_path, capture_output=True, text=True, timeout=30,
+                check=True,
+            )
+            return True
+
+        # Get the list of conflicted files
+        status = subprocess.run(
+            ["git", "diff", "--name-only", "--diff-filter=U"],
+            cwd=worktree_path, capture_output=True, text=True, timeout=10,
+        )
+        conflicted_files = [f.strip() for f in status.stdout.splitlines() if f.strip()]
+        if not conflicted_files:
+            subprocess.run(["git", "merge", "--abort"], cwd=worktree_path,
+                           capture_output=True, text=True)
+            return False
+
+        # Read conflict markers from each file
+        conflict_context = []
+        for fpath in conflicted_files[:5]:  # cap at 5 files
+            full_path = Path(worktree_path) / fpath
+            if full_path.exists():
+                content = full_path.read_text()[:4000]
+                conflict_context.append(f"### {fpath}\n```\n{content}\n```")
+
+        prompt = (
+            f"You are resolving merge conflicts in a git repository.\n\n"
+            f"Branch `{branch}` is being merged with `{default_branch}`.\n"
+            f"The following files have conflicts:\n\n"
+            + "\n\n".join(conflict_context) +
+            f"\n\nResolve ALL conflict markers (<<<<<<< ======= >>>>>>>) in each file. "
+            f"Keep the intent of both sides. After resolving, run `git add` on each file "
+            f"and `git commit -m '🔀 resolve conflicts with {default_branch}'`, "
+            f"then `git push origin HEAD:{branch}`."
+        )
+
+        from src.agents import AGENT_TOOLS
+        from src.claude import agent as claude_agent
+        claude_agent(
+            prompt=prompt,
+            allowed_tools=AGENT_TOOLS,
+            timeout=min(agent_timeout, 120),  # cap at 2 min — this should be fast
+            model=model,
+            cwd=worktree_path,
+        )
+
+        # Verify the conflicts are actually resolved (no markers left)
+        for fpath in conflicted_files:
+            full_path = Path(worktree_path) / fpath
+            if full_path.exists() and "<<<<<<<" in full_path.read_text():
+                logger.warning(f"  [conflict resolve] {fpath} still has conflict markers")
+                return False
+
+        logger.info(f"  [conflict resolve] lightweight resolution succeeded for {branch}")
+        return True
+
+    except Exception as e:
+        logger.warning(f"  [conflict resolve] lightweight resolution failed: {e}")
+        return False
+    finally:
+        if worktree_path:
+            cleanup_worktree(repo_dir, worktree_path)
+
+
 def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  repo_dir: Path, model: str, agent_timeout: int,
                  default_branch: str = "main", _conflict_retries: int = 0,
@@ -823,6 +951,18 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
     except DiffSuspicious:
         raise  # propagate as-is — caller must abandon immediately, no retry
     except MergeConflict:
+        # Step 1: try lightweight conflict resolution (fast, cheap)
+        logger.info(f"  [conflict] #{number}: trying lightweight resolution")
+        resolved = _resolve_conflicts_lightweight(
+            repo, branch, repo_dir, default_branch, model, agent_timeout)
+        if resolved:
+            # Retry merge with the resolved branch
+            return _merge_issue(repo, issue, branch, agent_result, repo_dir, model,
+                         agent_timeout, default_branch, _conflict_retries + 1, rules=rules,
+                         max_changed_files=max_changed_files, max_changed_lines=max_changed_lines,
+                         smoke_test_timeout=smoke_test_timeout)
+
+        # Step 2: lightweight failed — full re-solve from latest main
         logger.warning(f"  [conflict] #{number}: re-solving from latest {default_branch}")
         try:
             _git(f"push origin --delete {branch}", repo_dir)
@@ -1729,6 +1869,16 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 except Exception as e:
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+
+        # Sort by diff size — merge smallest changes first to minimize conflicts
+        if len(pending_merges) > 1:
+            try:
+                _git("fetch origin", repo_dir)
+                pending_merges.sort(
+                    key=lambda m: _get_diff_stat(m[1], repo_dir, default_branch))
+                logger.info(f"  [merge order] {' → '.join(f'#{m[0]['number']}' for m in pending_merges)}")
+            except Exception:
+                pass  # sort is best-effort, original order is fine
 
         # Merge sequentially in the main thread — avoids git working-tree races
         for issue, branch, agent_result in pending_merges:
