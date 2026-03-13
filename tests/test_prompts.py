@@ -6,7 +6,7 @@ from src.prompts import (
     _build_issue_prompt,
     _append_lesson,
     _read_lessons,
-    _LESSONS_MAX_CHARS,
+    _LESSONS_MAX_ENTRIES,
     _lessons_path,
 )
 
@@ -216,9 +216,36 @@ def test_read_lessons_empty_when_no_file(tmp_path):
         assert _read_lessons("org/repo") == ""
 
 
-def test_lessons_truncates_to_max_chars(tmp_path):
+def test_lessons_caps_at_max_entries(tmp_path):
     with patch("src.prompts._AGENT_ROOT", tmp_path):
-        for i in range(30):
-            _append_lesson("org/repo", i, f"Issue title {i}", "solved", "- Summary: " + "x" * 200)
+        for i in range(15):
+            _append_lesson("org/repo", i, f"Issue title {i}", "solved", "- Summary: some lesson")
         content = _read_lessons("org/repo")
-    assert len(content) <= _LESSONS_MAX_CHARS
+    entry_count = content.count("## Issue #")
+    assert entry_count == _LESSONS_MAX_ENTRIES
+
+
+def test_lessons_caps_keeps_most_recent(tmp_path):
+    with patch("src.prompts._AGENT_ROOT", tmp_path):
+        for i in range(15):
+            _append_lesson("org/repo", i, f"Issue title {i}", "solved", "- Summary: some lesson")
+        content = _read_lessons("org/repo")
+    assert "Issue #14" in content
+    assert "Issue #0" not in content
+    assert "Issue #4" not in content
+
+
+def test_append_lesson_includes_date(tmp_path):
+    with patch("src.prompts._AGENT_ROOT", tmp_path):
+        _append_lesson("org/repo", 42, "Fix login", "solved", "- Summary: Fixed auth", date="2026-03-10")
+        content = _read_lessons("org/repo")
+    assert "## Issue #42 (2026-03-10): Fix login (solved)" in content
+
+
+def test_append_lesson_uses_today_when_no_date(tmp_path):
+    with patch("src.prompts._AGENT_ROOT", tmp_path), \
+         patch("src.prompts._date_cls") as mock_date:
+        mock_date.today.return_value.isoformat.return_value = "2026-03-13"
+        _append_lesson("org/repo", 7, "Add feature", "solved", "- Summary: Done")
+        content = _read_lessons("org/repo")
+    assert "(2026-03-13)" in content

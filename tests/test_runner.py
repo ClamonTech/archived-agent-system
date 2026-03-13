@@ -32,7 +32,7 @@ from src.runner import (
     _is_project_complete,
     _append_lesson,
     _read_lessons,
-    _LESSONS_MAX_CHARS,
+    _LESSONS_MAX_ENTRIES,
     _classify_failure,
     _post_run_analysis,
     _read_recent_events,

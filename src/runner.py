@@ -52,7 +52,7 @@ from src.retrospective import (
 )
 
 # Re-export for tests and external consumers
-from src.prompts import _build_issue_prompt, _detect_repo_context, _append_lesson, _read_lessons, _LESSONS_MAX_CHARS  # noqa: F401
+from src.prompts import _build_issue_prompt, _detect_repo_context, _append_lesson, _read_lessons, _LESSONS_MAX_ENTRIES  # noqa: F401
 from src.diff_security import DiffTooLarge, DiffSuspicious  # noqa: F401
 from src.merge import MergeConflict  # noqa: F401
 from src.state import LABEL_DONE, LABEL_REVIEW, _is_project_complete  # noqa: F401

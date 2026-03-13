@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+from datetime import date as _date_cls
 from pathlib import Path
 
 from src import gh
@@ -10,32 +12,38 @@ from src.claude import load_skill
 
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
 
-_LESSONS_MAX_CHARS = 5000
+_LESSONS_MAX_ENTRIES = 10
 
 
 def _lessons_path(repo: str) -> Path:
     return _AGENT_ROOT / "repos" / repo.replace("/", "_") / "LESSONS.md"
 
 
-def _append_lesson(repo: str, number: int, title: str, status: str, lesson: str):
+def _parse_lesson_entries(content: str) -> list[str]:
+    parts = re.split(r'(?=\n## Issue #)', content)
+    return [p for p in parts if "## Issue #" in p]
+
+
+def _append_lesson(repo: str, number: int, title: str, status: str, lesson: str,
+                   date: str | None = None):
+    if date is None:
+        date = _date_cls.today().isoformat()
     path = _lessons_path(repo)
     path.parent.mkdir(parents=True, exist_ok=True)
-    entry = f"\n## Issue #{number}: {title} ({status})\n{lesson.strip()}\n"
+    entry = f"\n## Issue #{number} ({date}): {title} ({status})\n{lesson.strip()}\n"
     existing = path.read_text() if path.exists() else ""
-    combined = existing + entry
-    while len(combined) > _LESSONS_MAX_CHARS:
-        idx = combined.find("\n## Issue #", 1)
-        if idx == -1:
-            break
-        combined = combined[idx:]
-    path.write_text(combined)
+    entries = _parse_lesson_entries(existing + entry)
+    if len(entries) > _LESSONS_MAX_ENTRIES:
+        entries = entries[-_LESSONS_MAX_ENTRIES:]
+    path.write_text("".join(entries))
 
 
 def _read_lessons(repo: str) -> str:
     path = _lessons_path(repo)
     if not path.exists():
         return ""
-    return path.read_text().strip()
+    entries = _parse_lesson_entries(path.read_text())
+    return "".join(entries[-_LESSONS_MAX_ENTRIES:]).strip()
 
 
 def _detect_repo_context(repo_dir: Path) -> str:
