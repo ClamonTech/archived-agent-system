@@ -659,10 +659,11 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
                    open_prs: list[dict] | None = None,
                    rules: str = "",
                    max_retries: int = MAX_RETRIES,
-                   max_agent_timeout: int = 1200) -> tuple[str, str] | str | None:
-    """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
-    and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
-    for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
+                   max_agent_timeout: int = 1200) -> tuple[str, str, int] | str | None:
+    """Solve an issue and push a branch. Returns (branch, agent_result, effective_timeout)
+    if auto_merge and the agent pushed a branch; an outcome string ("no-code", "abandoned",
+    "pr-created") for non-merge outcomes; None on failure (already recorded).
+    Merging is done by the caller."""
     number = issue["number"]
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     log_dir = _AGENT_ROOT / "logs" / repo.replace("/", "_") / str(number)
@@ -688,8 +689,12 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     # (run() loop) so they persist through merge retries and re-solves.
 
     try:
-        return _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
-                           default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
+        result = _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
+                             default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
+        if isinstance(result, tuple):
+            branch, agent_result = result
+            return (branch, agent_result, effective_timeout)
+        return result
     except ClaudeQuotaError:
         logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")
         _log_event(repo, "issue_quota_skipped", {"number": number})
@@ -1333,12 +1338,13 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if to_solve:
         logger.info(f"Processing {len(to_solve)} issues")
 
-        def _try_merge(issue, branch, agent_result):
+        def _try_merge(issue, branch, agent_result, effective_timeout=None):
             """Attempt merge and record outcome. Returns True if merged.
             Removes LABEL_IN_PROGRESS on completion (terminal labels set here)."""
+            eff_timeout = effective_timeout or agent_timeout
             number = issue["number"]
             try:
-                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules,
+                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, eff_timeout, default_branch, rules=rules,
                                        max_changed_files=_max_changed_files, max_changed_lines=_max_changed_lines,
                                        smoke_test_timeout=_smoke_test_timeout)
                 outcome: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
@@ -1412,11 +1418,11 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 try:
                     solved = f.result()
                     if isinstance(solved, tuple):
-                        branch, agent_result = solved
+                        branch, agent_result, eff_timeout = solved
                         if auto_merge:
                             # Merge immediately — updates main for queued agents
                             # _try_merge handles label cleanup in its finally block
-                            _try_merge(issue, branch, agent_result)
+                            _try_merge(issue, branch, agent_result, eff_timeout)
                         else:
                             _cleanup_issue(issue)
                             run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
