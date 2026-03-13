@@ -18,6 +18,10 @@ from src.runner import (
     _prune_stale_remote_branches,
     _build_issue_prompt,
     _detect_repo_context,
+    _execute_retrospective_actions,
+    _collect_run_signals,
+    _run_retrospective,
+    LABEL_NEEDS_HUMAN,
     plan_and_create_issues,
     _planning_hash,
     DiffTooLarge,
@@ -1575,3 +1579,245 @@ def test_resolve_conflicts_exception_returns_false(mock_wt, mock_cleanup, mock_r
     result = _resolve_conflicts_lightweight("org/repo", "branch", Path("/repo"), "main", "sonnet", 600)
     assert result is False
     mock_cleanup.assert_called_once()
+
+
+# ── Retrospective tests ──────────────────────────────────────────────────────
+
+def test_execute_retrospective_tune_action():
+    """tune action updates retrospective_tuning in run state."""
+    saved = {}
+    def fake_save(repo, state):
+        saved.update(state)
+
+    actions = [{"type": "tune", "key": "timeout_multiplier", "value": 1.8, "reason": "too slow"}]
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state", side_effect=fake_save),
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    assert saved["retrospective_tuning"]["timeout_multiplier"] == 1.8
+
+
+def test_execute_retrospective_tune_rejects_invalid_key():
+    """tune action ignores unknown keys."""
+    saved = {}
+    def fake_save(repo, state):
+        saved.update(state)
+
+    actions = [{"type": "tune", "key": "evil_key", "value": "bad"}]
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state", side_effect=fake_save),
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    assert "evil_key" not in saved.get("retrospective_tuning", {})
+
+
+def test_execute_retrospective_create_issue():
+    """create_issue action creates a GitHub issue with dedup check."""
+    actions = [{"type": "create_issue", "title": "Fix timeout propagation",
+                "body": "Details here", "priority": "high"}]
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state"),
+        patch("src.runner.gh.gh", return_value="[]"),
+        patch("src.runner.gh.create_issue", return_value=42) as mock_create,
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    mock_create.assert_called_once()
+    assert "Fix timeout propagation" in mock_create.call_args[0][1]
+
+
+def test_execute_retrospective_create_issue_dedup():
+    """create_issue action skips if issue with same title already exists."""
+    actions = [{"type": "create_issue", "title": "Fix timeout propagation",
+                "body": "Details here", "priority": "high"}]
+    existing = '[{"title": "Fix timeout propagation"}]'
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state"),
+        patch("src.runner.gh.gh", return_value=existing),
+        patch("src.runner.gh.create_issue") as mock_create,
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    mock_create.assert_not_called()
+
+
+def test_execute_retrospective_decompose():
+    """decompose action closes parent and creates sub-issues."""
+    actions = [{
+        "type": "decompose", "issue_number": 94,
+        "reason": "Too large",
+        "sub_issues": [
+            {"title": "Extract health check", "body": "Part 1", "priority": "high"},
+            {"title": "Extract analysis", "body": "Part 2", "priority": "medium"},
+        ]
+    }]
+    created = []
+    def fake_create(repo, title, body, labels=None):
+        num = 200 + len(created)
+        created.append({"num": num, "title": title})
+        return num
+
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state"),
+        patch("src.runner.gh.create_issue", side_effect=fake_create),
+        patch("src.runner.gh.comment"),
+        patch("src.runner.gh.add_label") as mock_label,
+        patch("src.runner.gh.close_issue") as mock_close,
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    assert len(created) == 2
+    mock_close.assert_called_once_with("org/repo", 94)
+    mock_label.assert_any_call("org/repo", 94, "status:abandoned")
+
+
+def test_execute_retrospective_flag():
+    """flag action adds needs-human label."""
+    actions = [{"type": "flag", "issue_number": 83, "reason": "Needs architecture decision"}]
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state"),
+        patch("src.runner.gh.add_label") as mock_label,
+        patch("src.runner.gh.comment"),
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    mock_label.assert_called_once_with("org/repo", 83, LABEL_NEEDS_HUMAN)
+
+
+def test_execute_retrospective_sequence():
+    """sequence action sets sequenced_issues in tuning."""
+    saved = {}
+    def fake_save(repo, state):
+        saved.update(state)
+
+    actions = [{"type": "sequence", "issue_numbers": [93, 94], "reason": "Both modify runner.py"}]
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state", side_effect=fake_save),
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    assert saved["retrospective_tuning"]["sequenced_issues"] == [93, 94]
+
+
+def test_execute_retrospective_caps_at_5_actions():
+    """Only first 5 actions are executed."""
+    actions = [{"type": "tune", "key": "timeout_multiplier", "value": 1.0 + i * 0.1}
+               for i in range(8)]
+    call_count = 0
+    original_load = lambda repo: {}
+
+    saved = {}
+    def fake_save(repo, state):
+        saved.update(state)
+
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner._save_run_state", side_effect=fake_save),
+    ):
+        _execute_retrospective_actions("org/repo", actions)
+
+    # The last value written should be from the 5th action (index 4), value=1.4
+    assert saved["retrospective_tuning"]["timeout_multiplier"] == pytest.approx(1.4)
+
+
+def test_run_retrospective_skips_on_empty_outcomes():
+    """No retrospective when there are no outcomes."""
+    with patch("src.runner.ask") as mock_ask:
+        _run_retrospective("org/repo", [])
+    mock_ask.assert_not_called()
+
+
+def test_run_retrospective_calls_opus_and_executes():
+    """Full flow: collects signals, calls Opus, executes actions."""
+    outcomes = [{"number": 1, "title": "Test", "outcome": "solved"}]
+    opus_response = '{"analysis": "All good", "actions": [{"type": "tune", "key": "timeout_multiplier", "value": 1.2, "reason": "test"}]}'
+
+    with (
+        patch("src.runner._collect_run_signals", return_value={
+            "outcomes": outcomes, "events": [], "recent_summaries": [],
+            "tuning": {}, "open_issues": [],
+        }),
+        patch("src.runner.ask", return_value=opus_response) as mock_ask,
+        patch("src.runner._execute_retrospective_actions") as mock_exec,
+        patch("src.runner._log_event"),
+    ):
+        _run_retrospective("org/repo", outcomes)
+
+    mock_ask.assert_called_once()
+    assert "opus" in str(mock_ask.call_args)
+    mock_exec.assert_called_once()
+    actions = mock_exec.call_args[0][1]
+    assert len(actions) == 1
+    assert actions[0]["type"] == "tune"
+
+
+def test_run_retrospective_handles_malformed_json():
+    """Gracefully handles unparseable Opus response."""
+    outcomes = [{"number": 1, "title": "Test", "outcome": "failed", "reason": "timeout"}]
+
+    with (
+        patch("src.runner._collect_run_signals", return_value={
+            "outcomes": outcomes, "events": [], "recent_summaries": [],
+            "tuning": {}, "open_issues": [],
+        }),
+        patch("src.runner.ask", return_value="not json at all"),
+        patch("src.runner._execute_retrospective_actions") as mock_exec,
+        patch("src.runner._log_event"),
+    ):
+        _run_retrospective("org/repo", outcomes)
+
+    mock_exec.assert_not_called()
+
+
+@patch("src.runner._log_event")
+@patch("src.runner._git")
+@patch("src.runner._run_retrospective")
+@patch("src.runner._check_health")
+@patch("src.runner._post_run_analysis", return_value=set())
+@patch("src.runner._write_run_summary")
+@patch("src.runner.plan_and_create_issues")
+@patch("src.runner.gh.add_label")
+@patch("src.runner.gh.remove_label")
+@patch("src.runner.gh.list_prs", return_value=[])
+@patch("src.runner._sweep_pr_status")
+@patch("src.runner._unstick_stale_issues")
+@patch("src.runner.ensure_labels")
+@patch("src.runner._record_tick")
+@patch("src.runner._is_project_complete", return_value=False)
+@patch("src.runner._check_circuit_breaker", return_value=(None, "ok"))
+@patch("src.runner.get_default_branch", return_value="main")
+@patch("src.runner.cleanup_orphaned_worktrees")
+@patch("src.runner._clean_git_locks")
+@patch("src.runner.ensure_repo_clone", return_value=Path("/fake"))
+def test_run_tuning_applied_in_run(*mocks):
+    """Verify that retrospective tuning values are applied when run() starts."""
+    from src.runner import run
+
+    issue = {"number": 10, "title": "Test issue", "labels": []}
+    captured_timeout = []
+
+    def fake_process(repo, issue, repo_dir, auto_merge, model, agent_timeout, *args, **kwargs):
+        captured_timeout.append(agent_timeout)
+        return None
+
+    state_with_tuning = {"retrospective_tuning": {"timeout_multiplier": 2.0}}
+
+    with (
+        patch("src.runner._load_run_state", return_value=state_with_tuning),
+        patch("src.runner.gh.list_open_issues", return_value=[issue]),
+        patch("src.runner.process_issue", side_effect=fake_process),
+    ):
+        run("org/repo", agent_timeout=600, issues_per_tick=1)
+
+    # agent_timeout should have been multiplied by 2.0 → 1200
+    assert len(captured_timeout) == 1
+    assert captured_timeout[0] == 1200
