@@ -6,6 +6,7 @@ from src.prompts import (
     _build_issue_prompt,
     _append_lesson,
     _read_lessons,
+    _truncate_smart,
     _LESSONS_MAX_ENTRIES,
     _lessons_path,
 )
@@ -249,3 +250,107 @@ def test_append_lesson_uses_today_when_no_date(tmp_path):
         _append_lesson("org/repo", 7, "Add feature", "solved", "- Summary: Done")
         content = _read_lessons("org/repo")
     assert "(2026-03-13)" in content
+
+
+# ── _truncate_smart ───────────────────────────────────────────────────────────
+
+def test_truncate_smart_no_truncation_when_short():
+    text = "hello world"
+    assert _truncate_smart(text, 100) == text
+
+
+def test_truncate_smart_cuts_at_double_newline():
+    text = "paragraph one\n\nparagraph two that makes it long enough to exceed the limit"
+    result = _truncate_smart(text, 20)
+    assert result == "paragraph one... (truncated)"
+
+
+def test_truncate_smart_fallback_to_single_newline():
+    text = "line one\nline two that is over the limit for sure"
+    result = _truncate_smart(text, 12)
+    assert result == "line one... (truncated)"
+
+
+def test_truncate_smart_hard_cut_when_no_newlines():
+    text = "abcdefghijklmnopqrstuvwxyz"
+    result = _truncate_smart(text, 10)
+    assert result == "abcdefghij... (truncated)"
+
+
+def test_truncate_smart_exact_length_not_truncated():
+    text = "exactly ten"
+    assert _truncate_smart(text, len(text)) == text
+
+
+# ── Security rules always present ────────────────────────────────────────────
+
+def test_build_issue_prompt_security_rules_present_for_external_repo(tmp_path):
+    """Agent-system security rules always appear in prompt for external repos."""
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    agent_claude = tmp_path / "CLAUDE.md"
+    agent_claude.write_text(
+        "# Conventions\n\n## Code style\n- Use PEP8\n\n## Security\n- Never use shell=True\n"
+    )
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+
+    with (
+        patch("src.prompts.gh.gh", return_value="[]"),
+        patch("src.prompts.gh.get_issue", return_value={"comments": []}),
+        patch("src.prompts._AGENT_ROOT", tmp_path),
+        patch("src.prompts._detect_repo_context", return_value=""),
+    ):
+        prompt = _build_issue_prompt("org/repo", issue, external_dir)
+
+    assert "Agent system operational rules" in prompt
+    assert "Never use shell=True" in prompt
+
+
+def test_build_issue_prompt_target_security_section_stripped(tmp_path):
+    """Target repo's Security section is stripped to avoid conflicts."""
+    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
+
+    agent_claude = tmp_path / "CLAUDE.md"
+    agent_claude.write_text("# Agent\n\n## Security\n- Never use shell=True\n")
+
+    external_dir = tmp_path / "external"
+    external_dir.mkdir()
+    target_claude = external_dir / "CLAUDE.md"
+    target_claude.write_text(
+        "# Target\n\n## Code style\n- Use tabs\n\n## Security\n- Conflicting security rule\n"
+    )
+
+    with (
+        patch("src.prompts.gh.gh", return_value="[]"),
+        patch("src.prompts.gh.get_issue", return_value={"comments": []}),
+        patch("src.prompts._AGENT_ROOT", tmp_path),
+    ):
+        prompt = _build_issue_prompt("org/repo", issue, external_dir)
+
+    assert "Conflicting security rule" not in prompt
+    assert "Use tabs" in prompt
+    assert "Never use shell=True" in prompt
+
+
+def test_build_issue_prompt_compact_pr_format():
+    """PR context uses compact one-line format with file count."""
+    issue = {"number": 3, "title": "Add logging", "body": "Add logging"}
+    open_prs = [
+        {
+            "number": 42,
+            "title": "Fix login",
+            "headRefName": "issue-42/fix-login",
+            "files": [{"path": "src/auth.py"}, {"path": "src/login.py"}, {"path": "tests/test_auth.py"}],
+        },
+    ]
+
+    with (
+        patch("src.prompts.gh.gh", return_value="[]"),
+        patch("src.prompts.gh.get_issue", return_value={"comments": []}),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=open_prs)
+
+    assert "PR #42: issue-42/fix-login (3 files: src/auth.py, src/login.py, tests/test_auth.py)" in prompt

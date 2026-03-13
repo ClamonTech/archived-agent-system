@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import subprocess
 from pathlib import Path
 
 from src import gh, agents
@@ -53,8 +54,14 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         logger.info("Planning: no PROJECT.md found, running housekeeping-only mode.")
 
     try:
-        file_tree = _git("ls-tree -r --name-only HEAD", repo_dir)
-    except RuntimeError:
+        top_level = _git("ls-tree --name-only HEAD", repo_dir)
+        result = subprocess.run(
+            ["find", ".", "-type", "d", "-maxdepth", "3"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=10,
+        )
+        dirs = result.stdout.strip() if result.returncode == 0 else ""
+        file_tree = top_level.strip() + ("\n\nDirectories:\n" + dirs if dirs else "")
+    except (RuntimeError, Exception):
         file_tree = ""
 
     try:
@@ -135,18 +142,28 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
             f"Otherwise, consider creating a better-scoped follow-up.\n\n"
         )
 
-    context = (
-        f"{skill_text}\n\n---\n\n"
-        f"{guardrails_section}"
-        f"{project_section}"
-        f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
-        f"## Open Issues\n{open_issues}\n\n"
-        f"{pr_section}"
-        f"## Recently Completed\n{closed_summary}\n\n"
-        f"{abandoned_section}"
-        f"{rules_section}"
-        f"{create_instruction}"
-    )
+    if at_capacity and not has_project_md:
+        context = (
+            f"{guardrails_section}"
+            f"## Open Issues\n{open_issues}\n\n"
+            f"## Recently Completed\n{closed_summary}\n\n"
+            f"{abandoned_section}"
+            f"{rules_section}"
+            f"{create_instruction}"
+        )
+    else:
+        context = (
+            f"{skill_text}\n\n---\n\n"
+            f"{guardrails_section}"
+            f"{project_section}"
+            f"## File Tree (what's actually built)\n{file_tree[:3000]}\n\n"
+            f"## Open Issues\n{open_issues}\n\n"
+            f"{pr_section}"
+            f"## Recently Completed\n{closed_summary}\n\n"
+            f"{abandoned_section}"
+            f"{rules_section}"
+            f"{create_instruction}"
+        )
 
     try:
         raw = agents.plan_next(context, model=model).strip()

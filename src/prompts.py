@@ -15,6 +15,18 @@ _AGENT_ROOT = Path(__file__).resolve().parent.parent
 _LESSONS_MAX_ENTRIES = 10
 
 
+def _truncate_smart(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    chunk = text[:max_chars]
+    cut = chunk.rfind("\n\n")
+    if cut == -1:
+        cut = chunk.rfind("\n")
+    if cut == -1:
+        cut = max_chars
+    return text[:cut] + "... (truncated)"
+
+
 def _lessons_path(repo: str) -> Path:
     return _AGENT_ROOT / "repos" / repo.replace("/", "_") / "LESSONS.md"
 
@@ -136,24 +148,29 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
     parts = [f"Repository: {repo}", f"Issue #{number}: {title}", f"\n{body}"]
 
     claude_md = repo_dir / "CLAUDE.md"
-    if claude_md.exists():
-        parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{claude_md.read_text()[:3000]}")
-    else:
-        tech = _detect_repo_context(repo_dir)
-        if tech:
-            parts.append(f"\n\n--- Detected tech stack ---\n{tech}")
-
     agent_system_claude_md = _AGENT_ROOT / "CLAUDE.md"
-    if agent_system_claude_md.exists():
-        try:
-            is_same = claude_md.exists() and claude_md.resolve() == agent_system_claude_md.resolve()
-        except (OSError, ValueError):
-            is_same = False
-        if not is_same:
+    try:
+        is_same = claude_md.exists() and claude_md.resolve() == agent_system_claude_md.resolve()
+    except (OSError, ValueError):
+        is_same = False
+
+    if is_same:
+        parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{_truncate_smart(claude_md.read_text(), 3000)}")
+    else:
+        if agent_system_claude_md.exists():
             parts.append(
                 f"\n\n--- Agent system operational rules (always follow) ---\n"
-                f"{agent_system_claude_md.read_text()[:3000]}"
+                f"{_truncate_smart(agent_system_claude_md.read_text(), 3000)}"
             )
+        if claude_md.exists():
+            target_text = _truncate_smart(claude_md.read_text(), 3000)
+            target_text = re.sub(r'\n## Security\n.*?(?=\n## |\Z)', '', target_text, flags=re.DOTALL).strip()
+            if target_text:
+                parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{target_text}")
+        else:
+            tech = _detect_repo_context(repo_dir)
+            if tech:
+                parts.append(f"\n\n--- Detected tech stack ---\n{tech}")
 
     try:
         recent = gh.gh(f"issue list --repo {repo} --state closed --json number,title --limit 5")
@@ -188,8 +205,10 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
         pr_lines = []
         for pr in open_prs[:10]:
             files = [f["path"] for f in pr.get("files", [])][:10]
-            files_str = ", ".join(files) if files else "unknown"
-            pr_lines.append(f"  - PR #{pr['number']}: {pr['title']} (files: {files_str})")
+            branch = pr.get("headRefName") or pr.get("title", "unknown")
+            n = len(files)
+            files_part = f"{n} files: {', '.join(files)}" if n > 0 else "no files"
+            pr_lines.append(f"PR #{pr['number']}: {branch} ({files_part})")
         if pr_lines:
             parts.append(
                 "\n\n--- Open PRs (pending review, not yet merged) ---\n"
