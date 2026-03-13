@@ -6,6 +6,7 @@ import pytest
 import subprocess
 
 from src.runner import (
+    _estimate_complexity,
     _extract_branch,
     _parse_solve_response,
     _extract_issue_from_pr,
@@ -1678,3 +1679,49 @@ def test_check_health_skips_handled_issues():
         title = mock_gh.create_issue.call_args[0][1]
         assert "#2" in title
         assert "#1" not in title
+
+
+# ── _estimate_complexity ──────────────────────────────────────────────────────
+
+def test_estimate_complexity_simple():
+    issue = {"title": "Fix typo", "body": "short body"}
+    assert _estimate_complexity(issue, retry_count=0) == 1.0
+
+
+def test_estimate_complexity_long_body():
+    issue = {"title": "Fix typo", "body": "x" * 2001}
+    assert _estimate_complexity(issue, retry_count=0) == 1.3
+
+
+def test_estimate_complexity_refactor_title():
+    issue = {"title": "Refactor the auth module", "body": "short"}
+    assert _estimate_complexity(issue, retry_count=0) == 1.3
+
+
+def test_estimate_complexity_retry():
+    issue = {"title": "Fix bug", "body": "short"}
+    assert _estimate_complexity(issue, retry_count=1) == 1.2
+
+
+def test_estimate_complexity_many_files():
+    body = "Change src/foo.py, src/bar.py, src/baz.py, src/qux.py, src/quux.py and tests/test_a.py"
+    issue = {"title": "Fix bug", "body": body}
+    assert _estimate_complexity(issue, retry_count=0) == 1.2
+
+
+def test_estimate_complexity_all_factors():
+    body = "x" * 2001 + " src/a.py src/b.py src/c.py src/d.py src/e.py"
+    issue = {"title": "Refactor everything", "body": body}
+    assert _estimate_complexity(issue, retry_count=2) == 2.0
+
+
+def test_estimate_complexity_capped_at_2():
+    body = "x" * 2001 + " src/a.py src/b.py src/c.py src/d.py src/e.py"
+    issue = {"title": "Rewrite and migrate and extract and split", "body": body}
+    result = _estimate_complexity(issue, retry_count=5)
+    assert result == 2.0
+
+
+def test_estimate_complexity_no_body():
+    issue = {"title": "Fix bug", "body": None}
+    assert _estimate_complexity(issue, retry_count=0) == 1.0

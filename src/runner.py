@@ -885,12 +885,32 @@ def _count_failures(repo: str, number: int) -> int:
         return 0
 
 
+def _estimate_complexity(issue: dict, retry_count: int) -> float:
+    multiplier = 1.0
+    body = issue.get("body") or ""
+    title = (issue.get("title") or "").lower()
+
+    if len(body) > 2000:
+        multiplier += 0.3
+    if any(kw in title for kw in ("refactor", "split", "extract", "migrate", "rewrite")):
+        multiplier += 0.3
+    if retry_count >= 1:
+        multiplier += 0.2
+    # count file references: paths containing a dot and slash or ending common extensions
+    file_refs = re.findall(r'\b[\w/]+\.\w+\b', body)
+    if len(file_refs) >= 5:
+        multiplier += 0.2
+
+    return min(multiplier, 2.0)
+
+
 def process_issue(repo: str, issue: dict, repo_dir: Path,
                    auto_merge: bool = True, model: str = "sonnet",
                    agent_timeout: int = 600, default_branch: str = "main",
                    open_prs: list[dict] | None = None,
                    rules: str = "",
-                   max_retries: int = MAX_RETRIES) -> tuple[str, str] | str | None:
+                   max_retries: int = MAX_RETRIES,
+                   max_agent_timeout: int = 1200) -> tuple[str, str] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result) if auto_merge
     and the agent pushed a branch; an outcome string ("no-code", "abandoned", "pr-created")
     for non-merge outcomes; None on failure (already recorded). Merging is done by the caller."""
@@ -909,7 +929,10 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
             gh.add_label(repo, number, LABEL_ABANDONED)
             return None
 
-    logger.info(f"  [solving] #{number}: {issue['title']} (log: {log_path})")
+    retry_count = _count_failures(repo, number)
+    complexity = _estimate_complexity(issue, retry_count)
+    effective_timeout = min(int(agent_timeout * complexity), max_agent_timeout)
+    logger.info(f"  [solving] #{number}: {issue['title']} (complexity={complexity:.1f}, timeout={effective_timeout}s)")
     gh.add_label(repo, number, LABEL_IN_PROGRESS)
     _log_event(repo, "issue_picked_up", {"number": number, "title": issue["title"]})
 
@@ -917,7 +940,7 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         _active_issues.add(number)
 
     try:
-        return _solve_only(repo, issue, repo_dir, auto_merge, model, agent_timeout,
+        return _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
                            default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
     except ClaudeQuotaError:
         logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")
@@ -1568,7 +1591,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         agent_timeout: int = 600, stale_timeout: int = 900,
         issues_per_tick: int = 2, dry_run: bool = False,
         max_issues_created: int = 0, rules: str = "",
-        limits: dict | None = None, force_plan: bool = False):
+        limits: dict | None = None, force_plan: bool = False,
+        max_agent_timeout: int = 1200):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -1663,7 +1687,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries): i
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries, max_agent_timeout=max_agent_timeout): i
                 for i in to_solve
             }
             for f in as_completed(futs):

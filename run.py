@@ -47,6 +47,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "interval": int,
     "rules": str,
     "limits": dict,
+    "max_agent_timeout": int,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -284,6 +285,7 @@ def main():
             rules=repo_cfg.get("rules", ""),
             limits=repo_cfg.get("limits", {}),
             force_plan=args.force_plan,
+            max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
         )
 
         # Success — reset failure counter
