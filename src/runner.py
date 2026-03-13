@@ -1708,40 +1708,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     if to_solve:
         logger.info(f"Processing {len(to_solve)} issues")
-        pending_merges: list[tuple[dict, str, str]] = []
-        with ThreadPoolExecutor(max_workers=max_parallel) as pool:
-            futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries, max_agent_timeout=max_agent_timeout): i
-                for i in to_solve
-            }
-            for f in as_completed(futs):
-                issue = futs[f]
-                try:
-                    solved = f.result()
-                    if isinstance(solved, tuple):
-                        branch, agent_result = solved
-                        pending_merges.append((issue, branch, agent_result))
-                    elif isinstance(solved, str):
-                        # "no-code", "abandoned", or "pr-created"
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
-                    elif solved is None:
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
-                except Exception as e:
-                    logger.error(f"Unexpected error: {e}")
-                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
 
-        # Sort by diff size — merge smallest changes first to minimize conflicts
-        if len(pending_merges) > 1:
-            try:
-                _git("fetch origin", repo_dir)
-                pending_merges.sort(
-                    key=lambda m: _get_diff_stat(m[1], repo_dir, default_branch))
-                logger.info(f"  [merge order] {' → '.join(f'#{m[0]['number']}' for m in pending_merges)}")
-            except Exception:
-                pass  # sort is best-effort, original order is fine
-
-        # Merge sequentially in the main thread — avoids git working-tree races
-        for issue, branch, agent_result in pending_merges:
+        def _try_merge(issue, branch, agent_result):
+            """Attempt merge and record outcome. Returns True if merged."""
             try:
                 version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules,
                                        max_changed_files=_max_changed_files, max_changed_lines=_max_changed_lines,
@@ -1750,6 +1719,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 if version:
                     outcome["version"] = version
                 run_outcomes.append(outcome)
+                return True
             except DiffSuspicious as e:
                 number = issue["number"]
                 logger.warning(f"  [suspicious diff] #{number}: {e} — abandoning immediately")
@@ -1782,7 +1752,36 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     logger.info(f"  [retry queued] #{number}")
                 run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
                 if "reverted" in str(e).lower() or "smoke test" in str(e).lower():
+                    nonlocal reverted_count
                     reverted_count += 1
+            return False
+
+        # Merge-as-you-go: merge each result as agents complete so later
+        # agents (queued behind max_parallel) branch from updated main.
+        pending_merges: list[tuple[dict, str, str]] = []
+        with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+            futs = {
+                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries, max_agent_timeout=max_agent_timeout): i
+                for i in to_solve
+            }
+            for f in as_completed(futs):
+                issue = futs[f]
+                try:
+                    solved = f.result()
+                    if isinstance(solved, tuple):
+                        branch, agent_result = solved
+                        if auto_merge:
+                            # Merge immediately — updates main for queued agents
+                            _try_merge(issue, branch, agent_result)
+                        else:
+                            run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
+                    elif isinstance(solved, str):
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
+                    elif solved is None:
+                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
+                except Exception as e:
+                    logger.error(f"Unexpected error: {e}")
+                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
