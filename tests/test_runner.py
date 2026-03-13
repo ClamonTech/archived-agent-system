@@ -311,7 +311,7 @@ def test_run_none_outcome_added_as_failed():
     issue = {"number": 7, "title": "Broken feature", "labels": []}
     captured_outcomes = []
 
-    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned, **kwargs):
         captured_outcomes.extend(outcomes)
 
     from contextlib import ExitStack
@@ -508,7 +508,7 @@ def test_solved_outcome_includes_version():
     issue = {"number": 8, "title": "Add feature Y", "labels": []}
     captured_outcomes = []
 
-    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned, **kwargs):
         captured_outcomes.extend(outcomes)
 
     from contextlib import ExitStack
@@ -529,7 +529,7 @@ def test_solved_outcome_includes_version():
             patch("src.runner.gh.list_open_issues", return_value=[issue]),
             patch("src.runner.gh.remove_label"),
             patch("src.runner.gh.add_label"),
-            patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y", 900)),
+            patch("src.runner.process_issue", return_value=("issue-8/add-feature-y", "BRANCH: issue-8/add-feature-y", 900, {})),
             patch("src.runner._merge_issue", return_value="v7"),
             patch("src.runner.plan_and_create_issues"),
             patch("src.runner._write_run_summary", side_effect=fake_write_summary),
@@ -558,7 +558,7 @@ def test_write_run_summary_called_when_no_issues_processed(tmp_path):
 
     summary_calls = []
 
-    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned, **kwargs):
         summary_calls.append({"outcomes": outcomes, "planned": planned})
 
     from contextlib import ExitStack
@@ -791,7 +791,7 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
     captured_outcomes = []
     add_label_calls = []
 
-    def fake_write_summary(repo, started_at, duration_s, outcomes, planned):
+    def fake_write_summary(repo, started_at, duration_s, outcomes, planned, **kwargs):
         captured_outcomes.extend(outcomes)
 
     from contextlib import ExitStack
@@ -811,7 +811,7 @@ def test_suspicious_diff_abandoned_immediately_no_retry():
             patch("src.runner.gh.list_prs", return_value=[]),
             patch("src.runner.gh.list_open_issues", return_value=[issue]),
             patch("src.runner.gh.remove_label"),
-            patch("src.runner.process_issue", return_value=("issue-12/sneaky", "BRANCH: issue-12/sneaky", 600)),
+            patch("src.runner.process_issue", return_value=("issue-12/sneaky", "BRANCH: issue-12/sneaky", 600, {})),
             patch("src.runner._merge_issue", side_effect=DiffSuspicious("matched pattern '(?i)os\\.environ\\b'")),
             patch("src.runner.gh.comment"),
             patch("src.runner.gh.add_label", side_effect=lambda repo, num, label: add_label_calls.append(label)),

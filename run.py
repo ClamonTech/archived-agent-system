@@ -48,6 +48,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "rules": str,
     "limits": dict,
     "max_agent_timeout": int,
+    "budget_usd_per_tick": float,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -70,12 +71,16 @@ def validate_config(raw: dict) -> dict:
                 )
             expected = _REPO_FIELD_TYPES[key]
             # bool is a subclass of int — reject bools where int is expected
-            type_ok = isinstance(value, expected) and not (expected is int and isinstance(value, bool))
+            # int is acceptable where float is expected (YAML parses '2' as int)
+            type_ok = (
+                isinstance(value, expected)
+                and not (expected is int and isinstance(value, bool))
+            ) or (expected is float and isinstance(value, int) and not isinstance(value, bool))
             if not type_ok:
                 raise ValueError(
                     f"config.yaml: repos[{i}] ({entry.get('repo', '?')!r}): {key!r} must be {expected.__name__}, got {value!r}"
                 )
-            cleaned[key] = value
+            cleaned[key] = float(value) if expected is float else value
 
         valid_repos.append(cleaned)
 
@@ -286,6 +291,7 @@ def main():
             limits=repo_cfg.get("limits", {}),
             force_plan=args.force_plan,
             max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
+            budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
         )
 
         # Success — reset failure counter

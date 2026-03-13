@@ -62,7 +62,10 @@ def _log_event(repo: str, event_type: str, data: dict):
 
 
 def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
-                       outcomes: list[dict], planned_issues: list[dict]) -> Path:
+                       outcomes: list[dict], planned_issues: list[dict],
+                       cost_usd: float | None = None,
+                       input_tokens: int | None = None,
+                       output_tokens: int | None = None) -> Path:
     logs_dir = _AGENT_ROOT / "logs" / "runs"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -82,8 +85,17 @@ def _write_run_summary(repo: str, started_at: datetime, duration_s: float,
         f"**Started:** {started_at.strftime('%Y-%m-%d %H:%M:%S UTC')}  ",
         f"**Duration:** {duration_s:.0f}s  ",
         f"**Issues processed:** {len(outcomes)}  ",
-        f"",
     ]
+    if cost_usd is not None:
+        lines.append(f"**Cost:** ${cost_usd:.4f}  ")
+    if input_tokens is not None or output_tokens is not None:
+        tok_parts = []
+        if input_tokens is not None:
+            tok_parts.append(f"{input_tokens:,} in")
+        if output_tokens is not None:
+            tok_parts.append(f"{output_tokens:,} out")
+        lines.append(f"**Tokens:** {' / '.join(tok_parts)}  ")
+    lines.append(f"")
 
     if not outcomes:
         lines += ["## ℹ️ No issues processed", "", "_No issues were eligible this tick (all in-progress, repo empty, etc.)._", ""]

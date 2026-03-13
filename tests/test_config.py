@@ -116,3 +116,22 @@ def test_limits_wrong_type_raises():
     raw = {"repos": [{"repo": "owner/repo", "limits": "fast"}]}
     with pytest.raises(ValueError, match="limits"):
         validate_config(raw)
+
+
+def test_budget_usd_per_tick_accepted():
+    raw = {"repos": [{"repo": "owner/repo", "budget_usd_per_tick": 2.0}]}
+    result = validate_config(raw)
+    assert result["repos"][0]["budget_usd_per_tick"] == 2.0
+
+
+def test_budget_usd_per_tick_wrong_type_raises():
+    raw = {"repos": [{"repo": "owner/repo", "budget_usd_per_tick": "2.0"}]}
+    with pytest.raises(ValueError, match="budget_usd_per_tick"):
+        validate_config(raw)
+
+
+def test_budget_usd_per_tick_int_coerced_to_float():
+    raw = {"repos": [{"repo": "owner/repo", "budget_usd_per_tick": 2}]}
+    result = validate_config(raw)
+    assert result["repos"][0]["budget_usd_per_tick"] == 2.0
+    assert isinstance(result["repos"][0]["budget_usd_per_tick"], float)

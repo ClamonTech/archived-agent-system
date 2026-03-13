@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from datetime import datetime, timezone
+
 from src.logging_utils import (
     _detect_stuck_agent,
     _prune_logs,
+    _write_run_summary,
     _EVENTS_MAX_BYTES,
     _STUCK_PATTERNS,
 )
@@ -125,3 +128,31 @@ def test_prune_logs_removes_old_issue_dirs(tmp_path, monkeypatch):
 def test_prune_logs_ignores_missing_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
     _prune_logs("org/repo")
+
+
+# ── _write_run_summary with cost ─────────────────────────────────────────────
+
+def _make_summary(tmp_path, monkeypatch, **kwargs) -> str:
+    monkeypatch.setattr("src.logging_utils._AGENT_ROOT", tmp_path)
+    started = datetime(2026, 3, 13, 12, 0, 0, tzinfo=timezone.utc)
+    path = _write_run_summary("org/repo", started, 42.0, [], [], **kwargs)
+    return path.read_text()
+
+
+def test_write_run_summary_includes_cost(tmp_path, monkeypatch):
+    text = _make_summary(tmp_path, monkeypatch, cost_usd=0.1234, input_tokens=5000, output_tokens=300)
+    assert "**Cost:** $0.1234" in text
+    assert "5,000 in" in text
+    assert "300 out" in text
+
+
+def test_write_run_summary_no_cost_omits_cost_line(tmp_path, monkeypatch):
+    text = _make_summary(tmp_path, monkeypatch)
+    assert "Cost:" not in text
+    assert "Tokens:" not in text
+
+
+def test_write_run_summary_partial_tokens(tmp_path, monkeypatch):
+    text = _make_summary(tmp_path, monkeypatch, input_tokens=1000)
+    assert "1,000 in" in text
+    assert "out" not in text

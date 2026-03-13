@@ -276,16 +276,20 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 default_branch: str = "main",
                 log_path: Path | None = None,
                 open_prs: list[dict] | None = None,
-                rules: str = "") -> tuple[str, str] | str:
-    """Run agent and push branch. Returns (branch, agent_result) if auto_merge and a branch
+                rules: str = "") -> tuple[str, str, dict] | str:
+    """Run agent and push branch. Returns (branch, agent_result, usage) if auto_merge and a branch
     was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise."""
     number = issue["number"]
     title = issue["title"]
 
     _log_event(repo, "agent_started", {"number": number, "title": title})
     prompt = _build_issue_prompt(repo, issue, repo_dir, open_prs=open_prs, rules=rules)
+    usage: dict = {}
     raw = agents.solve_issue(prompt, repo=repo, create_pr=not auto_merge, model=model,
-                             timeout=agent_timeout, log_path=log_path, repo_dir=repo_dir)
+                             timeout=agent_timeout, log_path=log_path, repo_dir=repo_dir,
+                             usage_out=usage)
+    if usage:
+        _log_event(repo, "agent_completed", {"number": number, **usage})
 
     try:
         parsed = _parse_solve_response(raw)
@@ -321,7 +325,7 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
         gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"
 
-    return (branch, raw)
+    return (branch, raw, usage)
 
 
 def _resolve_conflicts_lightweight(repo: str, branch: str, repo_dir: Path,
@@ -492,7 +496,7 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
                    open_prs: list[dict] | None = None,
                    rules: str = "",
                    max_retries: int = MAX_RETRIES,
-                   max_agent_timeout: int = 1200) -> tuple[str, str, int] | str | None:
+                   max_agent_timeout: int = 1200) -> tuple[str, str, int, dict] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result, effective_timeout)
     if auto_merge and the agent pushed a branch; an outcome string ("no-code", "abandoned",
     "pr-created") for non-merge outcomes; None on failure (already recorded).
@@ -521,8 +525,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         result = _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
                              default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
         if isinstance(result, tuple):
-            branch, agent_result = result
-            return (branch, agent_result, effective_timeout)
+            branch, agent_result, usage = result
+            return (branch, agent_result, effective_timeout, usage)
         return result
     except ClaudeQuotaError:
         logger.warning(f"[quota] Claude CLI quota/auth error — skipping issue #{number} for this tick")

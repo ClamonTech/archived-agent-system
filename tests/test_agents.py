@@ -20,6 +20,7 @@ def test_solve_issue_calls_agent_with_correct_args():
             repo_dir=None,
             log_path=None,
             structured=True,
+            usage_out=None,
         )
         assert result == '{"outcome":"branch_pushed","branch":"issue-1/test","summary":"done"}'
 
@@ -53,6 +54,7 @@ def test_solve_issue_custom_model_and_timeout():
             repo_dir=None,
             log_path=Path("/tmp/log.txt"),
             structured=True,
+            usage_out=None,
         )
 
 

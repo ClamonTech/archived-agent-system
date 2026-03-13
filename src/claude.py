@@ -293,6 +293,23 @@ def cleanup_orphaned_worktrees(repo_dir: Path, max_age_hours: int = 2):
 
 # ── Agent mode ───────────────────────────────────────────────────────────────
 
+def _parse_usage(envelope: dict) -> dict:
+    """Extract token usage and cost from a Claude CLI JSON envelope."""
+    usage: dict = {}
+    inner = envelope.get("usage", {}) or {}
+    if "input_tokens" in inner:
+        usage["input_tokens"] = int(inner["input_tokens"])
+    if "output_tokens" in inner:
+        usage["output_tokens"] = int(inner["output_tokens"])
+    cost = envelope.get("cost_usd") or envelope.get("total_cost_usd")
+    if cost is not None:
+        try:
+            usage["cost_usd"] = float(cost)
+        except (TypeError, ValueError):
+            pass
+    return usage
+
+
 def agent(
     prompt: str, skill: str = "", system_prompt: str = "",
     allowed_tools: list[str] | None = None,
@@ -301,6 +318,7 @@ def agent(
     max_budget_usd: float | None = None, model: str | None = None,
     repo: str | None = None, repo_dir: Path | None = None,
     log_path: Path | None = None, structured: bool = False,
+    usage_out: dict | None = None,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
@@ -366,6 +384,8 @@ def agent(
     if structured:
         try:
             envelope = json.loads(result.stdout)
+            if usage_out is not None:
+                usage_out.update(_parse_usage(envelope))
             return envelope["result"]
         except (json.JSONDecodeError, KeyError) as exc:
             raise RuntimeError(f"Claude agent returned unexpected JSON envelope: {exc}\nOutput: {result.stdout[:300]}") from exc

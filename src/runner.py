@@ -295,7 +295,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         issues_per_tick: int = 2, dry_run: bool = False,
         max_issues_created: int = 0, rules: str = "",
         limits: dict | None = None, force_plan: bool = False,
-        max_agent_timeout: int = 1200):
+        max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -403,7 +403,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if not to_solve and not all_issues and not dry_run:
         logger.info("No issues and no open work. Skipping tick.")
         _record_tick(repo, total=0, solved=0, failed=0, reverted=0, planned=0)
-        _write_run_summary(repo, started_at, time.time() - start, [], [])
+        _write_run_summary(repo, started_at, time.time() - start, [], [], cost_usd=None, input_tokens=None, output_tokens=None)
         _log_event(repo, "run_finished", {"duration_s": round(time.time() - start, 1),
                                           "solved": 0, "failed": 0, "skipped": "empty"})
         logger.info(f"=== Run complete in {time.time() - start:.1f}s ===")
@@ -422,7 +422,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if to_solve:
         logger.info(f"Processing {len(to_solve)} issues")
 
-        def _try_merge(issue, branch, agent_result, effective_timeout=None):
+        def _try_merge(issue, branch, agent_result, effective_timeout=None, usage=None):
             """Attempt merge and record outcome. Returns True if merged.
             Removes LABEL_IN_PROGRESS on completion (terminal labels set here)."""
             eff_timeout = effective_timeout or agent_timeout
@@ -434,6 +434,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 outcome: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
                 if version:
                     outcome["version"] = version
+                if usage:
+                    outcome.update({k: usage[k] for k in ("input_tokens", "output_tokens", "cost_usd") if k in usage})
                 run_outcomes.append(outcome)
                 return True
             except DiffSuspicious as e:
@@ -511,9 +513,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 try:
                     solved = f.result()
                     if isinstance(solved, tuple):
-                        branch, agent_result, eff_timeout = solved
+                        branch, agent_result, eff_timeout, usage = solved
                         if auto_merge:
-                            _try_merge(issue, branch, agent_result, eff_timeout)
+                            _try_merge(issue, branch, agent_result, eff_timeout, usage)
                         else:
                             _cleanup_issue(issue)
                             run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
@@ -527,6 +529,13 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     _cleanup_issue(issue)
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+
+                # Budget check: stop submitting if per-tick budget is exhausted
+                _tick_cost = sum(o.get("cost_usd", 0.0) for o in run_outcomes)
+                if budget_usd_per_tick is not None and _tick_cost >= budget_usd_per_tick:
+                    if futs:
+                        logger.info(f"  [budget] ${_tick_cost:.4f} >= ${budget_usd_per_tick:.2f} — no more submissions this tick")
+                    continue
 
                 # Backfill: if we have capacity, check for new eligible issues
                 if total_submitted < issues_per_tick:
@@ -621,8 +630,14 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         pass
 
     duration_s = time.time() - start
+    tick_cost_usd = sum(o.get("cost_usd", 0.0) for o in run_outcomes)
+    tick_input_tokens = sum(o.get("input_tokens", 0) for o in run_outcomes)
+    tick_output_tokens = sum(o.get("output_tokens", 0) for o in run_outcomes)
     if not dry_run:
-        _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues)
+        _write_run_summary(repo, started_at, duration_s, run_outcomes, planned_issues,
+                           cost_usd=tick_cost_usd if tick_cost_usd else None,
+                           input_tokens=tick_input_tokens if tick_input_tokens else None,
+                           output_tokens=tick_output_tokens if tick_output_tokens else None)
 
     handled_issues: set[int] = set()
     if not dry_run:
