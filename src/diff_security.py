@@ -72,7 +72,7 @@ def _log_audit(
     log_dir = Path("logs") / repo_dir.name
     log_dir.mkdir(parents=True, exist_ok=True)
     entry: dict = {
-        "ts": datetime.datetime.utcnow().isoformat() + "Z",
+        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "issue": issue_number,
         "branch": branch,
         "result": result,
