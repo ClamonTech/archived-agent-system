@@ -141,11 +141,15 @@ repos:
     max_parallel: 3           # concurrent agents
     max_open_issues: 30       # backlog cap
     model: sonnet             # Claude model
-    agent_timeout: 600        # seconds per agent
+    agent_timeout: 600        # base seconds per agent (scaled by complexity)
+    max_agent_timeout: 1200   # ceiling for complexity-scaled timeout
     stale_timeout: 900        # stuck issue reset threshold
     issues_per_tick: 2        # max issues per run
     max_issues_created: 0     # lifetime cap on planner issues (0 = unlimited)
     rules: "Use pnpm. Run pnpm lint before pushing."  # per-repo custom rules
+    limits:                   # optional hard limits
+      max_changed_files: 20   # reject diffs touching too many files
+      max_changed_lines: 2000 # reject oversized diffs
 
   - repo: owner/production
     auto_merge: false         # create PRs for human review
@@ -160,17 +164,28 @@ repos:
 agent-system/
 ├── daemon.py           # Loop runner (self-updating)
 ├── run.py              # Single-run entry point + error backoff
+├── webhook.py          # GitHub webhook trigger (real-time complement to daemon)
+├── dashboard.py        # Web monitoring dashboard (read-only)
 ├── config.yaml         # Repo targets and settings
 ├── src/
 │   ├── runner.py       # Core loop: solve → merge → health → plan
-│   ├── claude.py       # Claude CLI wrapper, worktree management
+│   ├── claude.py       # Claude CLI wrapper, worktree management, _git()
 │   ├── agents.py       # Agent definitions (solve_issue, plan_next)
-│   └── gh.py           # GitHub CLI wrapper with retry logic
+│   ├── gh.py           # GitHub CLI wrapper with retry logic
+│   ├── solve.py        # Issue solve phase, complexity-based timeout
+│   ├── merge.py        # Merge operations, smoke tests, PR creation
+│   ├── planner.py      # Planning and issue creation, hash-based skip
+│   ├── health.py       # Health checks, failure classification, self-healing
+│   ├── retrospective.py # Post-run Opus analysis and param tuning
+│   ├── diff_security.py # Two-tier diff scanning with audit log
+│   ├── prompts.py      # Prompt building, lessons.md, stack detection
+│   ├── logging_utils.py # Event logging, run summaries, log pruning
+│   └── state.py        # Typed state persistence with atomic writes
 ├── skills/
 │   ├── solve-issue.md  # Implementation prompt
 │   └── plan-next.md    # Planning prompt
 ├── tests/              # Test suite (pytest)
-└── logs/               # Run summaries, per-issue logs, events
+└── logs/               # Run summaries, per-issue logs, events, audit trail
 ```
 
 ### Key design decisions
@@ -179,6 +194,62 @@ agent-system/
 - **Serialized git ops** — a shared `threading.Lock` prevents concurrent git operations on the repo clone
 - **Sequential merges** — agents solve in parallel, but merges happen one at a time in the main thread
 - **Fail closed** — security scans reject by default; agent review is a second opinion, not a trust boundary
+- **Atomic state writes** — state files are written via temp + `os.replace()` to prevent corruption on crash
+
+## Self-healing
+
+After each tick, a post-run analysis pipeline classifies every failure and creates corrective actions:
+
+**Failure classification** (`src/health.py`):
+- `timeout` — agent exceeded time limit; 2+ occurrences auto-abandons the issue
+- `quota` — API rate limit hit; defers to next tick
+- `merge_conflict` — resolved by re-solving from latest main (up to 3 attempts)
+- `security_reject` — diff blocked by security scan; creates a `needs-review` issue
+- `test_failure` — smoke tests failed post-merge; auto-reverts and creates autofix issue
+- `stuck_loop` — agent output showed no progress (detected via log pattern matching)
+- `unknown` — novel failure; escalated to deep analysis
+
+**Infrastructure failure detection**: When 3+ consecutive unknown failures occur, an Opus model performs deep analysis of recent logs to identify systemic issues and creates a high-priority autofix issue.
+
+**Post-run retrospective** (`src/retrospective.py`): After each tick, Opus reviews outcomes, events, and run summaries to suggest corrective actions — including tuning parameters (timeout multiplier, parallel agents), decomposing complex issues, or flagging work for human review. Tuning overrides persist in run state for the next tick.
+
+## Cross-issue learning
+
+`src/prompts.py` maintains a `LESSONS.md` file per repo (capped at 5KB) recording outcomes from past issues:
+
+```
+## Issue #42: Add authentication (solved)
+Used JWT tokens in Authorization header. Tests required pytest-asyncio.
+
+## Issue #43: Fix login redirect (failed)
+Timed out — the OAuth flow has many edge cases; break into smaller issues.
+```
+
+Each new agent prompt includes the recent lessons, so the system learns from both successes and failures without human intervention.
+
+## Planning optimization
+
+The planner (`src/planner.py`) hashes the current state — open issue numbers, file tree, and `PROJECT.md` content — before running. If nothing has changed since the last plan, the planning phase is skipped entirely, saving tokens and avoiding duplicate issue creation.
+
+## Dynamic timeout
+
+Agent timeout scales with estimated issue complexity (`src/solve.py`):
+
+| Signal | Multiplier bonus |
+|--------|-----------------|
+| Issue body > 2000 chars | +0.3× |
+| Keywords: refactor, split, migrate | +0.3× |
+| Retry attempt (≥1) | +0.2× |
+| 5+ file references in body | +0.2× |
+
+Effective timeout = `min(base_timeout × complexity, max_agent_timeout)`. Set `max_agent_timeout` in config to cap the ceiling.
+
+## Token efficiency
+
+- **Prompt deduplication** — lessons and context are deduplicated before injection
+- **Smart truncation** — log tails and lessons are capped (5KB) and oldest entries are dropped first when limits are reached
+- **Planning skip** — hash-based change detection avoids re-running the planner when nothing has changed
+- **Selective context** — stack detection only injects tech context when no `CLAUDE.md` exists in the target repo
 
 ## Security
 
