@@ -520,7 +520,7 @@ def _resolve_conflicts_lightweight(repo: str, branch: str, repo_dir: Path,
         claude_agent(
             prompt=prompt,
             allowed_tools=AGENT_TOOLS,
-            timeout=min(agent_timeout, 120),  # cap at 2 min — this should be fast
+            timeout=min(agent_timeout, 300),  # cap at 5 min for conflict resolution
             model=model,
             cwd=worktree_path,
         )
