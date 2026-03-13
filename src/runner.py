@@ -682,11 +682,10 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
     complexity = _estimate_complexity(issue, retry_count)
     effective_timeout = min(int(agent_timeout * complexity), max_agent_timeout)
     logger.info(f"  [solving] #{number}: {issue['title']} (complexity={complexity:.1f}, timeout={effective_timeout}s)")
-    gh.add_label(repo, number, LABEL_IN_PROGRESS)
     _log_event(repo, "issue_picked_up", {"number": number, "title": issue["title"]})
 
-    with _active_issues_lock:
-        _active_issues.add(number)
+    # Note: LABEL_IN_PROGRESS and _active_issues are managed by the caller
+    # (run() loop) so they persist through merge retries and re-solves.
 
     try:
         return _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
@@ -730,10 +729,6 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
             gh.add_label(repo, number, LABEL_RETRY)
             logger.info(f"  [retry queued] #{number}")
         return None
-    finally:
-        with _active_issues_lock:
-            _active_issues.discard(number)
-        gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
 
 # ── Planning phase ───────────────────────────────────────────────────────────
@@ -1339,18 +1334,19 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info(f"Processing {len(to_solve)} issues")
 
         def _try_merge(issue, branch, agent_result):
-            """Attempt merge and record outcome. Returns True if merged."""
+            """Attempt merge and record outcome. Returns True if merged.
+            Removes LABEL_IN_PROGRESS on completion (terminal labels set here)."""
+            number = issue["number"]
             try:
                 version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, agent_timeout, default_branch, rules=rules,
                                        max_changed_files=_max_changed_files, max_changed_lines=_max_changed_lines,
                                        smoke_test_timeout=_smoke_test_timeout)
-                outcome: dict = {"number": issue["number"], "title": issue["title"], "outcome": "solved"}
+                outcome: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
                 if version:
                     outcome["version"] = version
                 run_outcomes.append(outcome)
                 return True
             except DiffSuspicious as e:
-                number = issue["number"]
                 logger.warning(f"  [suspicious diff] #{number}: {e} — abandoning immediately")
                 try:
                     gh.comment(repo, number,
@@ -1360,9 +1356,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 except Exception:
                     pass
                 gh.add_label(repo, number, LABEL_ABANDONED)
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+                run_outcomes.append({"number": number, "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
             except Exception as e:
-                number = issue["number"]
                 failures = _count_failures(repo, number) + 1
                 logger.error(f"  [merge error] #{number}: {e}")
                 try:
@@ -1379,15 +1374,34 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 else:
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")
-                run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+                run_outcomes.append({"number": number, "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
                 if "reverted" in str(e).lower() or "smoke test" in str(e).lower():
                     nonlocal reverted_count
                     reverted_count += 1
+            finally:
+                gh.remove_label(repo, number, LABEL_IN_PROGRESS)
+                with _active_issues_lock:
+                    _active_issues.discard(number)
             return False
+
+        # Mark all issues as in-progress before submitting to the pool.
+        # Labels persist through solve + merge + re-solves, removed only
+        # when a terminal state is reached (_try_merge finally block).
+        for i in to_solve:
+            number = i["number"]
+            gh.add_label(repo, number, LABEL_IN_PROGRESS)
+            with _active_issues_lock:
+                _active_issues.add(number)
+
+        def _cleanup_issue(issue):
+            """Remove in-progress label and active tracking for non-merge paths."""
+            number = issue["number"]
+            gh.remove_label(repo, number, LABEL_IN_PROGRESS)
+            with _active_issues_lock:
+                _active_issues.discard(number)
 
         # Merge-as-you-go: merge each result as agents complete so later
         # agents (queued behind max_parallel) branch from updated main.
-        pending_merges: list[tuple[dict, str, str]] = []
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {
                 pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries, max_agent_timeout=max_agent_timeout): i
@@ -1401,14 +1415,21 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                         branch, agent_result = solved
                         if auto_merge:
                             # Merge immediately — updates main for queued agents
+                            # _try_merge handles label cleanup in its finally block
                             _try_merge(issue, branch, agent_result)
                         else:
+                            _cleanup_issue(issue)
                             run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
                     elif isinstance(solved, str):
+                        # "no-code", "abandoned", or "pr-created" — process_issue already set terminal label
+                        _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
                     elif solved is None:
+                        # Failed — process_issue already set RETRY or ABANDONED label
+                        _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
                 except Exception as e:
+                    _cleanup_issue(issue)
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
 
