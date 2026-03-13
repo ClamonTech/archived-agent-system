@@ -35,9 +35,11 @@ Output a JSON object with two keys:
 
 ## Close rules
 
-- **Agent-created issues** (have `agent-created` label): close freely if done, outdated, or duplicate
+- **Agent-created issues** (have `agent-created` label): close if done, outdated, or truly duplicate
 - **Human issues** (no `agent-created` label): only close if the work is **verifiably complete** — you can confirm the feature exists in the file tree. Never close human issues for being vague or low priority
 - Do NOT close vague issues — skip them, let the agent try
+- **Autofix issues**: before closing as "superseded" or "duplicate", verify the original task's goal was actually achieved — check the file tree for the expected output. A fix to a tangential error (e.g. JSON parsing) does NOT mean the original refactoring/feature was completed
+- **Abandoned parent issues**: if an issue was abandoned (`status:abandoned`) and its goal is NOT reflected in the file tree, it is NOT done — do not close follow-ups that target the same goal
 
 ## Create rules
 

@@ -33,6 +33,8 @@ from src.runner import (
     _classify_failure,
     _post_run_analysis,
     _read_recent_events,
+    _analyze_for_retry,
+    _analyze_abandoned_issue,
 )
 
 
@@ -1648,3 +1650,126 @@ def test_estimate_complexity_capped_at_2():
 def test_estimate_complexity_no_body():
     issue = {"title": "Fix bug", "body": None}
     assert _estimate_complexity(issue, retry_count=0) == 1.0
+
+
+
+# ── _analyze_for_retry ────────────────────────────────────────────────────────
+
+def test_analyze_for_retry_single_failure_no_opus():
+    result = _analyze_for_retry(1, "Fix bug", "Some body", ["❌ Failed: timeout"])
+    assert "One previous attempt failed" in result
+    assert "timeout" in result
+
+
+@patch("src.runner.ask")
+def test_analyze_for_retry_multiple_failures_calls_opus(mock_ask):
+    mock_ask.return_value = (
+        "ROOT CAUSE: Circular dependency between modules\n"
+        "WHAT TO AVOID: Moving functions that reference each other\n"
+        "RECOMMENDED APPROACH: Extract shared types first\n"
+        "PREREQUISITES: None"
+    )
+    failures = ["❌ Failed: smoke tests failed", "❌ Failed: smoke tests failed again"]
+    result = _analyze_for_retry(42, "Extract module", "Move code to new file", failures)
+    mock_ask.assert_called_once()
+    call_kwargs = mock_ask.call_args
+    assert call_kwargs[1]["model"] == "opus"
+    assert "ROOT CAUSE" in result
+
+
+@patch("src.runner.ask", side_effect=RuntimeError("timeout"))
+def test_analyze_for_retry_opus_failure_falls_back(mock_ask):
+    failures = ["❌ Failed: error A", "❌ Failed: error B"]
+    result = _analyze_for_retry(1, "Fix", "body", failures)
+    assert "different approach" in result.lower()
+
+
+# ── _analyze_abandoned_issue ──────────────────────────────────────────────────
+
+@patch("src.runner.ask")
+@patch("src.runner.gh")
+def test_analyze_abandoned_creates_followup(mock_gh, mock_ask):
+    mock_gh.get_issue.return_value = {
+        "body": "Extract merge.py from runner.py",
+        "comments": [
+            {"body": "## 🤖 Agent\n\n❌ Failed: smoke tests failed"},
+            {"body": "## 🤖 Agent\n\n❌ Failed: smoke tests failed again"},
+            {"body": "## 🤖 Agent\n\n❌ Failed: timeout"},
+        ],
+    }
+    mock_ask.return_value = (
+        '{"action": "create_issue", "title": "Extract merge.py: fix circular imports first", '
+        '"body": "The previous attempts failed because...", "priority": "high"}'
+    )
+    mock_gh.gh.return_value = "[]"  # no duplicate issues
+
+    _analyze_abandoned_issue("org/repo", 92, "Extract merge.py")
+
+    mock_ask.assert_called_once()
+    assert mock_ask.call_args[1]["model"] == "opus"
+    mock_gh.create_issue.assert_called_once()
+    created_title = mock_gh.create_issue.call_args[0][1]
+    assert "circular imports" in created_title
+    created_labels = mock_gh.create_issue.call_args[1]["labels"]
+    assert "priority:high" in created_labels
+
+
+@patch("src.runner.ask")
+@patch("src.runner.gh")
+def test_analyze_abandoned_skip_no_followup(mock_gh, mock_ask):
+    mock_gh.get_issue.return_value = {
+        "body": "Some task",
+        "comments": [
+            {"body": "## 🤖 Agent\n\n❌ Failed: fundamentally broken"},
+        ],
+    }
+    mock_ask.return_value = '{"action": "skip", "reason": "Task is no longer relevant"}'
+
+    _analyze_abandoned_issue("org/repo", 10, "Broken task")
+
+    mock_gh.create_issue.assert_not_called()
+    mock_gh.comment.assert_called_once()
+    comment_body = mock_gh.comment.call_args[0][2]
+    assert "no longer relevant" in comment_body
+
+
+@patch("src.runner.ask")
+@patch("src.runner.gh")
+def test_analyze_abandoned_no_failure_comments_skips(mock_gh, mock_ask):
+    mock_gh.get_issue.return_value = {
+        "body": "Some task",
+        "comments": [{"body": "Just a regular comment"}],
+    }
+
+    _analyze_abandoned_issue("org/repo", 5, "Some task")
+
+    mock_ask.assert_not_called()
+    mock_gh.create_issue.assert_not_called()
+
+
+@patch("src.runner.ask")
+@patch("src.runner.gh")
+def test_analyze_abandoned_deduplicates(mock_gh, mock_ask):
+    mock_gh.get_issue.return_value = {
+        "body": "Some task",
+        "comments": [{"body": "❌ Failed: error"}],
+    }
+    mock_ask.return_value = '{"action": "create_issue", "title": "Fix the thing", "body": "Do X", "priority": "medium"}'
+    mock_gh.gh.return_value = '[{"title": "Fix the thing"}]'  # already exists
+
+    _analyze_abandoned_issue("org/repo", 7, "Some task")
+
+    mock_gh.create_issue.assert_not_called()
+
+
+@patch("src.runner.ask", side_effect=RuntimeError("API error"))
+@patch("src.runner.gh")
+def test_analyze_abandoned_opus_error_handled(mock_gh, mock_ask):
+    mock_gh.get_issue.return_value = {
+        "body": "Some task",
+        "comments": [{"body": "❌ Failed: error"}],
+    }
+
+    _analyze_abandoned_issue("org/repo", 3, "Some task")
+
+    mock_gh.create_issue.assert_not_called()

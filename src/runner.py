@@ -535,6 +535,130 @@ def _read_lessons(repo: str) -> str:
     return path.read_text().strip()
 
 
+def _analyze_abandoned_issue(repo: str, number: int, title: str):
+    """Post-abandon analysis: use Opus to diagnose root cause and optionally create a follow-up issue."""
+    try:
+        full = gh.get_issue(repo, number)
+    except RuntimeError:
+        return
+
+    body = full.get("body", "") or ""
+    comments = full.get("comments", [])
+    failure_comments = [
+        c["body"] for c in comments
+        if "❌ Failed" in c.get("body", "") or "❌ Merge failed" in c.get("body", "")
+    ]
+    if not failure_comments:
+        return
+
+    failures_text = ""
+    for i, comment in enumerate(failure_comments, 1):
+        failures_text += f"\n### Attempt {i}\n{comment[:800]}\n"
+
+    prompt = (
+        f"You are a senior engineer doing a post-mortem on a failed automated task.\n\n"
+        f"**Issue #{number}: {title}**\n{body[:3000]}\n\n"
+        f"**Failure history ({len(failure_comments)} attempts, all failed):**\n{failures_text}\n\n"
+        f"Analyze the failures and decide: is there a concrete, actionable fix that a coding agent "
+        f"could implement in a single session? Consider:\n"
+        f"- Is this a prerequisite/dependency problem? (something else needs to happen first)\n"
+        f"- Is the task too large and needs to be broken down?\n"
+        f"- Is there a specific bug or approach that kept failing?\n"
+        f"- Were the smoke tests failing for a fixable reason?\n\n"
+        f"Output EXACTLY one of these JSON formats (no markdown fences):\n\n"
+        f'If a follow-up makes sense:\n'
+        f'{{"action": "create_issue", "title": "<concise title>", "body": "<detailed description with '
+        f'root cause analysis and specific implementation guidance>", "priority": "high"}}\n\n'
+        f'If no follow-up makes sense (e.g., the task is fundamentally flawed, or already resolved):\n'
+        f'{{"action": "skip", "reason": "<why no follow-up is needed>"}}\n'
+    )
+    try:
+        raw = ask(prompt, timeout=180, model="opus")
+        # Strip markdown fences if present
+        cleaned = re.sub(r'^```(?:json)?\s*', '', raw.strip())
+        cleaned = re.sub(r'\s*```$', '', cleaned)
+        result = json.loads(cleaned)
+    except (json.JSONDecodeError, RuntimeError) as e:
+        logger.warning(f"  [post-abandon] Analysis failed for #{number}: {e}")
+        return
+
+    if result.get("action") == "skip":
+        logger.info(f"  [post-abandon] #{number}: no follow-up — {result.get('reason', 'N/A')}")
+        try:
+            gh.comment(repo, number,
+                f"## 🤖 Post-mortem\n\n{result.get('reason', 'No follow-up needed.')}")
+        except Exception:
+            pass
+        return
+
+    if result.get("action") == "create_issue":
+        new_title = result.get("title", f"Follow-up: #{number} {title}")
+        new_body = (
+            f"## Context\n\n"
+            f"This follows #{number} (`{title}`), which was abandoned after "
+            f"{len(failure_comments)} failed attempts.\n\n"
+            f"## Root cause analysis\n\n"
+            f"{result.get('body', 'See parent issue for details.')}\n"
+        )
+        # Check for duplicates
+        try:
+            existing_raw = gh.gh(
+                f'issue list --repo {repo} --state open --json title --limit 50')
+            existing_titles = {i["title"] for i in json.loads(existing_raw)} if existing_raw else set()
+            if new_title in existing_titles:
+                logger.info(f"  [post-abandon] Duplicate issue exists: {new_title}")
+                return
+        except (RuntimeError, json.JSONDecodeError):
+            pass
+
+        priority = result.get("priority", "medium")
+        try:
+            num = gh.create_issue(repo, new_title, new_body,
+                                  labels=[f"priority:{priority}", LABEL_AGENT])
+            logger.info(f"  [post-abandon] Created #{num}: {new_title}")
+            gh.comment(repo, number,
+                f"## 🤖 Post-mortem\n\nRoot cause analyzed. Created follow-up #{num}.")
+        except RuntimeError as e:
+            logger.warning(f"  [post-abandon] Could not create follow-up for #{number}: {e}")
+
+
+def _analyze_for_retry(number: int, title: str, body: str,
+                       failure_comments: list[str]) -> str:
+    """Use Opus to analyze failure history and produce actionable retry guidance."""
+    # Single failure: return a trimmed version directly (no need for Opus)
+    if len(failure_comments) == 1:
+        return (
+            f"One previous attempt failed:\n{failure_comments[0][:600]}\n\n"
+            "Try a different approach than what failed above."
+        )
+
+    # 2+ failures: pattern analysis with Opus
+    failures_text = ""
+    for i, comment in enumerate(failure_comments, 1):
+        failures_text += f"\n### Attempt {i}\n{comment[:800]}\n"
+
+    prompt = (
+        f"You are analyzing repeated failures of an automated coding agent.\n\n"
+        f"**Issue #{number}: {title}**\n{body[:2000]}\n\n"
+        f"**Failure history:**\n{failures_text}\n\n"
+        f"Analyze the pattern across all attempts and output EXACTLY this format:\n\n"
+        f"ROOT CAUSE: <one sentence — what keeps going wrong>\n"
+        f"WHAT TO AVOID: <specific approaches/patterns that failed repeatedly>\n"
+        f"RECOMMENDED APPROACH: <concrete strategy for the next attempt>\n"
+        f"PREREQUISITES: <any dependencies or conditions that must be true first, or 'None'>\n"
+    )
+    try:
+        return ask(prompt, timeout=120, model="opus")
+    except Exception as e:
+        logger.warning(f"  [retry analysis] Opus analysis failed for #{number}: {e}")
+        # Fallback: just include the raw failure comments
+        return (
+            "Previous attempts failed:\n"
+            + "\n---\n".join(c[:400] for c in failure_comments[-2:])
+            + "\n\nTry a different approach than what failed above."
+        )
+
+
 def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
                         open_prs: list[dict] | None = None,
                         rules: str = "") -> str:
@@ -584,18 +708,19 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
     if lessons:
         parts.append(f"\n\n--- Lessons learned from past issues ---\n{lessons}")
 
-    # Include previous failure reasons so the agent tries a different approach
+    # Include previous failure analysis so the agent tries a different approach
     try:
         full = gh.get_issue(repo, number)
-        failures = [
+        failure_comments = [
             c["body"] for c in full.get("comments", [])
-            if "❌ Failed" in c.get("body", "")
+            if "❌ Failed" in c.get("body", "") or "❌ Merge failed" in c.get("body", "")
         ]
-        if failures:
-            last_failure = failures[-1][:500]
+        if failure_comments:
+            analysis = _analyze_for_retry(number, title, body, failure_comments)
             parts.append(
-                f"\n\n--- PREVIOUS ATTEMPT FAILED ---\n{last_failure}\n"
-                f"This is retry #{len(failures) + 1}. Try a DIFFERENT approach than before."
+                f"\n\n--- PREVIOUS ATTEMPTS FAILED ({len(failure_comments)} attempt(s)) ---\n"
+                f"{analysis}\n"
+                f"This is retry #{len(failure_comments) + 1}. Follow the guidance above."
             )
     except RuntimeError:
         pass
@@ -843,6 +968,10 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
                                f"- Blocker: {str(e)[:200]}")
             except Exception:
                 pass
+            try:
+                _analyze_abandoned_issue(repo, number, issue["title"])
+            except Exception as ae:
+                logger.warning(f"  [post-abandon] analysis error for #{number}: {ae}")
         else:
             gh.add_label(repo, number, LABEL_RETRY)
             logger.info(f"  [retry queued] #{number}")
@@ -905,6 +1034,13 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     except RuntimeError:
         recently_closed = []
 
+    # Recently abandoned issues — planner needs to know what was dropped
+    try:
+        abandoned_raw = gh.gh(f"issue list --repo {repo} --state closed --label {LABEL_ABANDONED} --json number,title --limit 10")
+        recently_abandoned = json.loads(abandoned_raw) if abandoned_raw else []
+    except RuntimeError:
+        recently_abandoned = []
+
     open_issues = json.dumps(
         [{"number": i["number"], "title": i["title"],
           "labels": [l["name"] for l in i.get("labels", [])]}
@@ -913,6 +1049,9 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
     closed_summary = json.dumps(
         [{"number": i["number"], "title": i["title"]} for i in recently_closed], indent=2,
     )
+    abandoned_summary = json.dumps(
+        [{"number": i["number"], "title": i["title"]} for i in recently_abandoned], indent=2,
+    ) if recently_abandoned else ""
 
     skill_text = load_skill("plan-next")
 
@@ -959,6 +1098,16 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
 
     project_section = f"## Project Goal (PROJECT.md)\n{project_goal}\n\n" if has_project_md else ""
 
+    abandoned_section = ""
+    if abandoned_summary:
+        abandoned_section = (
+            f"## Recently Abandoned (failed after multiple attempts — goals NOT achieved)\n"
+            f"{abandoned_summary}\n"
+            f"These issues were abandoned after repeated failures. Their goals may still be valid. "
+            f"If an open issue or follow-up already covers the same goal, do nothing. "
+            f"Otherwise, consider creating a better-scoped follow-up.\n\n"
+        )
+
     context = (
         f"{skill_text}\n\n---\n\n"
         f"{guardrails_section}"
@@ -967,6 +1116,7 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         f"## Open Issues\n{open_issues}\n\n"
         f"{pr_section}"
         f"## Recently Completed\n{closed_summary}\n\n"
+        f"{abandoned_section}"
         f"{rules_section}"
         f"{create_instruction}"
     )
@@ -1359,6 +1509,10 @@ def _handle_repeated_timeout(repo: str, outcome: dict):
         except Exception:
             pass
         logger.warning(f"  [analysis] #{number} abandoned after {timeout_count} timeouts")
+        try:
+            _analyze_abandoned_issue(repo, number, outcome.get("title", ""))
+        except Exception as e:
+            logger.warning(f"  [post-abandon] analysis error for #{number}: {e}")
 
 
 def _analyze_novel_failures(repo: str, unknowns: list[dict]):
@@ -1609,6 +1763,10 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 if failures >= _max_retries:
                     gh.add_label(repo, number, LABEL_ABANDONED)
                     logger.warning(f"  [abandoned] #{number} after {_max_retries} failures")
+                    try:
+                        _analyze_abandoned_issue(repo, number, issue["title"])
+                    except Exception as ae:
+                        logger.warning(f"  [post-abandon] analysis error for #{number}: {ae}")
                 else:
                     gh.add_label(repo, number, LABEL_RETRY)
                     logger.info(f"  [retry queued] #{number}")

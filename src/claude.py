@@ -164,7 +164,7 @@ def ensure_repo_clone(repo: str) -> Path:
             logger.info(f"Updated clone: {clone_dir}")
         else:
             subprocess.run(
-                ["git", "clone", f"https://github.com/{repo}.git", str(clone_dir)],
+                ["git", "clone", f"git@github.com:{repo}.git", str(clone_dir)],
                 capture_output=True, text=True, timeout=120, check=True,
             )
             logger.info(f"Cloned {repo} → {clone_dir}")
