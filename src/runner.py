@@ -1647,38 +1647,84 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
             with _active_issues_lock:
                 _active_issues.discard(number)
 
-        # Merge-as-you-go: merge each result as agents complete so later
-        # agents (queued behind max_parallel) branch from updated main.
+        # Merge-as-you-go with backfill: merge each result as agents complete,
+        # then check for new eligible issues to fill unused capacity.
+        submitted_numbers: set[int] = {i["number"] for i in to_solve}
+        total_submitted = len(to_solve)
+
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
-            futs = {
-                pool.submit(process_issue, repo, i, repo_dir, auto_merge, model, agent_timeout, default_branch, open_prs=open_prs, rules=rules, max_retries=_max_retries, max_agent_timeout=max_agent_timeout): i
-                for i in to_solve
-            }
-            for f in as_completed(futs):
-                issue = futs[f]
+            futs = {}
+            for i in to_solve:
+                f = pool.submit(
+                    process_issue, repo, i, repo_dir, auto_merge, model,
+                    agent_timeout, default_branch, open_prs=open_prs, rules=rules,
+                    max_retries=_max_retries, max_agent_timeout=max_agent_timeout,
+                )
+                futs[f] = i
+
+            while futs:
+                # Wait for exactly one future to complete
+                completed_iter = as_completed(futs)
+                f = next(completed_iter)
+                issue = futs.pop(f)
+
                 try:
                     solved = f.result()
                     if isinstance(solved, tuple):
                         branch, agent_result, eff_timeout = solved
                         if auto_merge:
-                            # Merge immediately — updates main for queued agents
-                            # _try_merge handles label cleanup in its finally block
                             _try_merge(issue, branch, agent_result, eff_timeout)
                         else:
                             _cleanup_issue(issue)
                             run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
                     elif isinstance(solved, str):
-                        # "no-code", "abandoned", or "pr-created" — process_issue already set terminal label
                         _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
                     elif solved is None:
-                        # Failed — process_issue already set RETRY or ABANDONED label
                         _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
                 except Exception as e:
                     _cleanup_issue(issue)
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+
+                # Backfill: if we have capacity, check for new eligible issues
+                if total_submitted < issues_per_tick:
+                    try:
+                        fresh = gh.list_open_issues(repo)
+                        candidates = [
+                            i for i in fresh
+                            if not get_label_names(i) & skip_labels
+                            and i["number"] not in submitted_numbers
+                        ]
+                        if _skip:
+                            candidates = [i for i in candidates if i["number"] not in _skip]
+                        candidates = _sort_by_priority(candidates)
+
+                        slots = issues_per_tick - total_submitted
+                        for new_issue in candidates[:slots]:
+                            # Respect sequencing
+                            if _sequenced and new_issue["number"] in _sequenced:
+                                active_sequenced = (submitted_numbers & _sequenced) - {
+                                    futs[ff]["number"] for ff in futs if ff.done()
+                                }
+                                if active_sequenced:
+                                    continue
+                            gh.add_label(repo, new_issue["number"], LABEL_IN_PROGRESS)
+                            with _active_issues_lock:
+                                _active_issues.add(new_issue["number"])
+                            new_f = pool.submit(
+                                process_issue, repo, new_issue, repo_dir, auto_merge,
+                                model, agent_timeout, default_branch, open_prs=open_prs,
+                                rules=rules, max_retries=_max_retries,
+                                max_agent_timeout=max_agent_timeout,
+                            )
+                            futs[new_f] = new_issue
+                            submitted_numbers.add(new_issue["number"])
+                            total_submitted += 1
+                            logger.info(f"  [backfill] submitted #{new_issue['number']}: {new_issue['title']}")
+                    except Exception as e:
+                        logger.warning(f"  [backfill] failed to query new issues: {e}")
 
         # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)

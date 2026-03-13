@@ -1821,3 +1821,57 @@ def test_run_tuning_applied_in_run(*mocks):
     # agent_timeout should have been multiplied by 2.0 → 1200
     assert len(captured_timeout) == 1
     assert captured_timeout[0] == 1200
+
+
+@patch("src.runner._log_event")
+@patch("src.runner._git")
+@patch("src.runner._run_retrospective")
+@patch("src.runner._check_health")
+@patch("src.runner._post_run_analysis", return_value=set())
+@patch("src.runner._write_run_summary")
+@patch("src.runner.plan_and_create_issues")
+@patch("src.runner.gh.add_label")
+@patch("src.runner.gh.remove_label")
+@patch("src.runner.gh.list_prs", return_value=[])
+@patch("src.runner._sweep_pr_status")
+@patch("src.runner._unstick_stale_issues")
+@patch("src.runner.ensure_labels")
+@patch("src.runner._record_tick")
+@patch("src.runner._is_project_complete", return_value=False)
+@patch("src.runner._check_circuit_breaker", return_value=(None, "ok"))
+@patch("src.runner.get_default_branch", return_value="main")
+@patch("src.runner.cleanup_orphaned_worktrees")
+@patch("src.runner._clean_git_locks")
+@patch("src.runner.ensure_repo_clone", return_value=Path("/fake"))
+def test_backfill_picks_up_new_issues(*mocks):
+    """When an agent finishes and capacity remains, backfill queries for new issues."""
+    from src.runner import run
+
+    issue_a = {"number": 1, "title": "First", "labels": []}
+    issue_b = {"number": 2, "title": "Second", "labels": []}
+    submitted = []
+
+    call_count = [0]
+
+    def fake_list_issues(repo, **kwargs):
+        call_count[0] += 1
+        if call_count[0] <= 2:
+            # Initial queries: only issue_a available
+            return [issue_a]
+        # After first agent completes, issue_b appears
+        return [issue_b]
+
+    def fake_process(repo, issue, *args, **kwargs):
+        submitted.append(issue["number"])
+        return None
+
+    with (
+        patch("src.runner._load_run_state", return_value={}),
+        patch("src.runner.gh.list_open_issues", side_effect=fake_list_issues),
+        patch("src.runner.process_issue", side_effect=fake_process),
+    ):
+        run("org/repo", issues_per_tick=3, max_parallel=2)
+
+    # issue_a was in the initial batch, issue_b was backfilled
+    assert 1 in submitted
+    assert 2 in submitted
