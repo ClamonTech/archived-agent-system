@@ -12,7 +12,6 @@ from src.runner import (
     _parse_solve_response,
     _extract_issue_from_pr,
     _sort_by_priority,
-    _run_smoke_tests,
     _check_health,
     _unstick_stale_issues,
     _sweep_pr_status,
@@ -36,7 +35,6 @@ from src.runner import (
     _read_recent_events,
     _analyze_for_retry,
     _analyze_abandoned_issue,
-    _rebase_branch,
     _get_diff_stat,
     _resolve_conflicts_lightweight,
     MergeConflict,
@@ -271,15 +269,6 @@ def test_plan_distinct_title_is_created():
     proposed = [{"title": "Implement retry backoff strategy", "body": "body", "priority": "medium"}]
     created = _run_plan(open_issues, proposed)
     assert created == ["Implement retry backoff strategy"]
-
-
-# ── _run_smoke_tests ──────────────────────────────────────────────────────────
-
-def test_run_smoke_tests_timeout_returns_false(tmp_path):
-    (tmp_path / "pytest.ini").touch()
-    with patch("src.runner.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="pytest", timeout=120)):
-        result = _run_smoke_tests(tmp_path)
-    assert result is False
 
 
 # ── plan_and_create_issues deduplication ──────────────────────────────────────
@@ -1778,31 +1767,6 @@ def test_analyze_abandoned_opus_error_handled(mock_gh, mock_ask):
     _analyze_abandoned_issue("org/repo", 3, "Some task")
 
     mock_gh.create_issue.assert_not_called()
-
-
-# ── _rebase_branch ────────────────────────────────────────────────────────────
-
-@patch("src.runner._git")
-def test_rebase_branch_success(mock_git):
-    mock_git.return_value = ""
-    result = _rebase_branch("issue-1/fix", Path("/repo"), "main")
-    assert result is True
-    calls = [c[0][0] for c in mock_git.call_args_list]
-    assert "checkout issue-1/fix" in calls
-    assert "rebase origin/main" in calls
-    assert any("push origin issue-1/fix" in c for c in calls)
-    assert "checkout main" in calls
-
-
-@patch("src.runner._git")
-def test_rebase_branch_conflict_aborts(mock_git):
-    def side_effect(cmd, *args, **kwargs):
-        if "rebase" in cmd:
-            raise RuntimeError("conflict")
-        return ""
-    mock_git.side_effect = side_effect
-    result = _rebase_branch("issue-1/fix", Path("/repo"), "main")
-    assert result is False
 
 
 # ── _get_diff_stat ────────────────────────────────────────────────────────────

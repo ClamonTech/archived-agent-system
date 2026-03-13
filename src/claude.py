@@ -31,6 +31,18 @@ _worktree_lock = threading.Lock()
 # Alias kept for runner.py's _git() helper which runs merge/push ops on the shared clone.
 repo_git_lock = _fetch_lock
 
+
+def _git(args: str, repo_dir: Path) -> str:
+    """Run a git command on the shared repo clone. Serialized via lock."""
+    with repo_git_lock:
+        result = subprocess.run(
+            f"git {args}", shell=True, cwd=str(repo_dir),
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"git {args} failed: {result.stderr.strip()}")
+        return result.stdout.strip()
+
 # Git identity — reads from env vars, falls back to system git config
 GIT_USER_NAME = os.environ.get("AGENT_GIT_NAME", "")
 GIT_USER_EMAIL = os.environ.get("AGENT_GIT_EMAIL", "")
