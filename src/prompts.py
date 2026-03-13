@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from src import gh
+from src.claude import load_skill
+
+_AGENT_ROOT = Path(__file__).resolve().parent.parent
+
+_LESSONS_MAX_CHARS = 5000
+
+
+def _lessons_path(repo: str) -> Path:
+    return _AGENT_ROOT / "repos" / repo.replace("/", "_") / "LESSONS.md"
+
+
+def _append_lesson(repo: str, number: int, title: str, status: str, lesson: str):
+    path = _lessons_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = f"\n## Issue #{number}: {title} ({status})\n{lesson.strip()}\n"
+    existing = path.read_text() if path.exists() else ""
+    combined = existing + entry
+    while len(combined) > _LESSONS_MAX_CHARS:
+        idx = combined.find("\n## Issue #", 1)
+        if idx == -1:
+            break
+        combined = combined[idx:]
+    path.write_text(combined)
+
+
+def _read_lessons(repo: str) -> str:
+    path = _lessons_path(repo)
+    if not path.exists():
+        return ""
+    return path.read_text().strip()
+
+
+def _detect_repo_context(repo_dir: Path) -> str:
+    try:
+        tree = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=10,
+        ).stdout
+    except Exception:
+        return ""
+
+    ext_map: dict[str, str] = {
+        ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
+        ".jsx": "JavaScript", ".go": "Go", ".rs": "Rust", ".rb": "Ruby",
+        ".java": "Java", ".kt": "Kotlin", ".swift": "Swift", ".cs": "C#",
+        ".cpp": "C++", ".c": "C", ".php": "PHP",
+    }
+    ext_counts: dict[str, int] = {}
+    for line in tree.splitlines():
+        _, ext = os.path.splitext(line)
+        if ext in ext_map:
+            lang = ext_map[ext]
+            ext_counts[lang] = ext_counts.get(lang, 0) + 1
+
+    if not ext_counts:
+        return ""
+
+    language = max(ext_counts, key=ext_counts.get)
+
+    pkg_managers = [
+        ("package.json", "npm"), ("yarn.lock", "yarn"), ("pnpm-lock.yaml", "pnpm"),
+        ("pyproject.toml", "pyproject.toml"), ("requirements.txt", "pip"),
+        ("Cargo.toml", "Cargo"), ("go.mod", "Go modules"), ("Gemfile", "Bundler"),
+        ("composer.json", "Composer"), ("build.gradle", "Gradle"), ("pom.xml", "Maven"),
+    ]
+    pkg = None
+    for filename, name in pkg_managers:
+        if (repo_dir / filename).exists():
+            pkg = name
+            break
+
+    test_frameworks = [
+        ("pytest.ini", "pytest"), ("conftest.py", "pytest"), ("setup.cfg", "pytest"),
+        ("jest.config.js", "Jest"), ("jest.config.ts", "Jest"),
+        ("jest.config.mjs", "Jest"), ("jest.config.cjs", "Jest"),
+        ("vitest.config.ts", "Vitest"), ("vitest.config.js", "Vitest"),
+        (".mocharc.yml", "Mocha"), (".mocharc.json", "Mocha"),
+        ("karma.conf.js", "Karma"),
+    ]
+    test_fw = None
+    for filename, name in test_frameworks:
+        if (repo_dir / filename).exists():
+            test_fw = name
+            break
+
+    frameworks = [
+        ("next.config.js", "Next.js"), ("next.config.ts", "Next.js"), ("next.config.mjs", "Next.js"),
+        ("vite.config.ts", "Vite"), ("vite.config.js", "Vite"),
+        ("nuxt.config.ts", "Nuxt"), ("angular.json", "Angular"),
+        ("svelte.config.js", "SvelteKit"),
+        ("manage.py", "Django"), ("app.py", "Flask"),
+    ]
+    framework = None
+    for filename, name in frameworks:
+        if (repo_dir / filename).exists():
+            framework = name
+            break
+
+    parts = [f"This is a {language} project"]
+    if pkg:
+        parts[0] += f" using {pkg}"
+    if test_fw:
+        parts.append(f"Test framework: {test_fw}.")
+    if framework:
+        parts.append(f"Framework: {framework}.")
+    return " ".join(parts) + ("." if not parts[0].endswith(".") else "")
+
+
+def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
+                        open_prs: list[dict] | None = None,
+                        rules: str = "") -> str:
+    from src.runner import _analyze_for_retry  # lazy to avoid circular import
+
+    number = issue["number"]
+    title = issue["title"]
+    body = issue["body"] or title
+    if len(body) > 6000:
+        body = body[:6000] + "\n\n[...truncated]"
+
+    parts = [f"Repository: {repo}", f"Issue #{number}: {title}", f"\n{body}"]
+
+    claude_md = repo_dir / "CLAUDE.md"
+    if claude_md.exists():
+        parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{claude_md.read_text()[:3000]}")
+    else:
+        tech = _detect_repo_context(repo_dir)
+        if tech:
+            parts.append(f"\n\n--- Detected tech stack ---\n{tech}")
+
+    agent_system_claude_md = _AGENT_ROOT / "CLAUDE.md"
+    if agent_system_claude_md.exists():
+        try:
+            is_same = claude_md.exists() and claude_md.resolve() == agent_system_claude_md.resolve()
+        except (OSError, ValueError):
+            is_same = False
+        if not is_same:
+            parts.append(
+                f"\n\n--- Agent system operational rules (always follow) ---\n"
+                f"{agent_system_claude_md.read_text()[:3000]}"
+            )
+
+    try:
+        recent = gh.gh(f"issue list --repo {repo} --state closed --json number,title --limit 5")
+        closed = json.loads(recent) if recent else []
+        if closed:
+            summary = "\n".join(f"  - #{i['number']}: {i['title']}" for i in closed)
+            parts.append(f"\n\n--- Recently completed ---\n{summary}")
+    except RuntimeError:
+        pass
+
+    lessons = _read_lessons(repo)
+    if lessons:
+        parts.append(f"\n\n--- Lessons learned from past issues ---\n{lessons}")
+
+    try:
+        full = gh.get_issue(repo, number)
+        failure_comments = [
+            c["body"] for c in full.get("comments", [])
+            if "❌ Failed" in c.get("body", "") or "❌ Merge failed" in c.get("body", "")
+        ]
+        if failure_comments:
+            analysis = _analyze_for_retry(number, title, body, failure_comments)
+            parts.append(
+                f"\n\n--- PREVIOUS ATTEMPTS FAILED ({len(failure_comments)} attempt(s)) ---\n"
+                f"{analysis}\n"
+                f"This is retry #{len(failure_comments) + 1}. Follow the guidance above."
+            )
+    except RuntimeError:
+        pass
+
+    if open_prs:
+        pr_lines = []
+        for pr in open_prs[:10]:
+            files = [f["path"] for f in pr.get("files", [])][:10]
+            files_str = ", ".join(files) if files else "unknown"
+            pr_lines.append(f"  - PR #{pr['number']}: {pr['title']} (files: {files_str})")
+        if pr_lines:
+            parts.append(
+                "\n\n--- Open PRs (pending review, not yet merged) ---\n"
+                + "\n".join(pr_lines)
+                + "\n\nAvoid modifying the same files as these PRs unless your issue specifically requires it."
+            )
+
+    if rules:
+        parts.append(f"\n\n--- Custom rules ---\n{rules}")
+
+    return "\n".join(parts)

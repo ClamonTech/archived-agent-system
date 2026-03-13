@@ -40,6 +40,8 @@ from src.runner import (
 )
 from src.logging_utils import _prune_logs
 
+# _build_issue_prompt, _append_lesson, _read_lessons tests live in tests/test_prompts.py
+
 
 # ── _extract_branch ───────────────────────────────────────────────────────────
 
@@ -690,88 +692,6 @@ def test_prune_stale_remote_branches_skips_invalid_branch_names():
     assert not any("push origin --delete" in c for c in git_calls)
 
 
-# ── _build_issue_prompt ───────────────────────────────────────────────────────
-
-def test_build_issue_prompt_truncates_long_body():
-    from pathlib import Path
-
-    long_body = "x" * 10000
-    issue = {"number": 1, "title": "Test issue", "body": long_body}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
-
-    assert "[...truncated]" in prompt
-    # The body section should be capped — body in prompt is at most 6000 + len("[...truncated]") chars
-    body_start = prompt.index("x")
-    body_section = prompt[body_start:]
-    assert body_section.startswith("x" * 6000)
-    assert "x" * 6001 not in body_section
-
-
-def test_build_issue_prompt_short_body_not_truncated():
-    from pathlib import Path
-
-    short_body = "A short description."
-    issue = {"number": 2, "title": "Short issue", "body": short_body}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
-
-    assert "[...truncated]" not in prompt
-    assert short_body in prompt
-
-
-def test_build_issue_prompt_includes_open_prs():
-    from pathlib import Path
-
-    issue = {"number": 3, "title": "Add logging", "body": "Add logging"}
-    open_prs = [
-        {"number": 10, "title": "Add auth", "files": [{"path": "src/auth.py"}, {"path": "tests/test_auth.py"}]},
-        {"number": 11, "title": "Add DB layer", "files": [{"path": "src/db.py"}]},
-    ]
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=open_prs)
-
-    assert "Open PRs" in prompt
-    assert "PR #10: Add auth" in prompt
-    assert "src/auth.py" in prompt
-    assert "PR #11: Add DB layer" in prompt
-    assert "Avoid modifying the same files" in prompt
-
-
-def test_build_issue_prompt_no_prs_section_when_empty():
-    from pathlib import Path
-
-    issue = {"number": 3, "title": "Add logging", "body": "Add logging"}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=[])
-
-    assert "Open PRs" not in prompt
-
-
 def test_extract_issue_from_pr_body():
     from src.runner import _extract_issue_from_pr
     pr = {"body": "Fixes #42\nSome description", "headRefName": "issue-42/fix-bug"}
@@ -1124,111 +1044,6 @@ def test_detect_repo_context_git_failure(tmp_path):
     assert result == ""
 
 
-# ── _build_issue_prompt with rules and tech detection ────────────────────────
-
-def test_build_issue_prompt_includes_rules():
-    from pathlib import Path
-
-    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False), \
-             patch("src.runner._detect_repo_context", return_value=""):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir,
-                                         rules="Never modify Dockerfile. Always run make lint.")
-
-    assert "Custom rules" in prompt
-    assert "Never modify Dockerfile" in prompt
-    assert "Always run make lint" in prompt
-
-
-def test_build_issue_prompt_no_rules_no_section():
-    from pathlib import Path
-
-    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False), \
-             patch("src.runner._detect_repo_context", return_value=""):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir, rules="")
-
-    assert "Custom rules" not in prompt
-
-
-def test_build_issue_prompt_tech_detection_when_no_claude_md():
-    from pathlib import Path
-
-    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-        patch("src.runner._detect_repo_context", return_value="This is a Python project using pip.") as mock_detect,
-    ):
-        repo_dir = Path("/fake")
-        with patch("pathlib.Path.exists", return_value=False):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
-
-    mock_detect.assert_called_once()
-    assert "Detected tech stack" in prompt
-    assert "Python project using pip" in prompt
-
-
-def test_build_issue_prompt_includes_agent_system_guardrails(tmp_path):
-    """When working on an external repo, agent-system CLAUDE.md is included."""
-    from pathlib import Path
-    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
-
-    # Create a fake agent-system CLAUDE.md
-    agent_claude = tmp_path / "CLAUDE.md"
-    agent_claude.write_text("# Agent Rules\n- Always test before pushing\n")
-
-    # Use a real repo_dir that does NOT have CLAUDE.md
-    external_dir = tmp_path / "external"
-    external_dir.mkdir()
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-        patch("src.runner._AGENT_ROOT", tmp_path),
-        patch("src.runner._detect_repo_context", return_value=""),
-    ):
-        prompt = _build_issue_prompt("org/repo", issue, external_dir)
-
-    assert "Agent system operational rules" in prompt
-    assert "Always test before pushing" in prompt
-
-
-def test_build_issue_prompt_skips_guardrails_for_self(tmp_path):
-    """When target repo IS agent-system, don't duplicate CLAUDE.md."""
-    from pathlib import Path
-    issue = {"number": 1, "title": "Fix bug", "body": "Fix the bug"}
-
-    # Agent-system CLAUDE.md and target repo CLAUDE.md are the same file
-    agent_claude = tmp_path / "CLAUDE.md"
-    agent_claude.write_text("# Project Conventions\n- Some rule\n")
-
-    with (
-        patch("src.runner.gh.gh", return_value="[]"),
-        patch("src.runner.gh.get_issue", return_value={"comments": []}),
-        patch("src.runner._AGENT_ROOT", tmp_path),
-    ):
-        # repo_dir IS the agent-system dir (same CLAUDE.md)
-        prompt = _build_issue_prompt("org/repo", issue, tmp_path)
-
-    assert "Agent system operational rules" not in prompt
-    # Target repo's CLAUDE.md should still be included
-    assert "CLAUDE.md (project conventions)" in prompt
-
-
 def test_plan_includes_guardrails_for_external_repo(tmp_path):
     """Planner context includes agent-system guardrails when working on external repos."""
     from pathlib import Path
@@ -1396,62 +1211,6 @@ def test_is_project_complete_true_on_gh_error(tmp_path):
         patch("src.state.gh.list_open_issues", side_effect=RuntimeError("network")),
     ):
         assert _is_project_complete("org/repo") is True
-
-
-# ── Lessons learned ───────────────────────────────────────────────────────────
-
-def test_append_and_read_lessons(tmp_path):
-    from src.runner import _append_lesson, _read_lessons, _lessons_path
-    with patch("src.runner._AGENT_ROOT", tmp_path):
-        _append_lesson("org/repo", 42, "Fix login", "solved", "- Summary: Fixed auth bug\n- Key files: src/auth.py")
-        lessons = _read_lessons("org/repo")
-    assert "Issue #42" in lessons
-    assert "Fix login" in lessons
-    assert "Fixed auth bug" in lessons
-
-
-def test_read_lessons_empty_when_no_file(tmp_path):
-    from src.runner import _read_lessons
-    with patch("src.runner._AGENT_ROOT", tmp_path):
-        assert _read_lessons("org/repo") == ""
-
-
-def test_lessons_truncates_to_max_chars(tmp_path):
-    from src.runner import _append_lesson, _read_lessons, _LESSONS_MAX_CHARS
-    with patch("src.runner._AGENT_ROOT", tmp_path):
-        # Write enough lessons to exceed the max
-        for i in range(30):
-            _append_lesson("org/repo", i, f"Issue title {i}", "solved", "- Summary: " + "x" * 200)
-        content = _read_lessons("org/repo")
-    assert len(content) <= _LESSONS_MAX_CHARS
-
-
-def test_build_issue_prompt_includes_lessons(tmp_path):
-    from src.runner import _append_lesson, _build_issue_prompt
-    issue = {"number": 5, "title": "Add feature", "body": "Add a new feature"}
-
-    repo_dir = tmp_path / "external"
-    repo_dir.mkdir()
-
-    with patch("src.runner._AGENT_ROOT", tmp_path):
-        _append_lesson("org/repo", 3, "Fix bug", "solved", "- Summary: Used shlex.quote for safety")
-
-        def fake_exists(self):
-            # Allow the lessons file to be found; suppress CLAUDE.md files
-            if "LESSONS.md" in str(self):
-                return True
-            return False
-
-        with (
-            patch("src.runner.gh.gh", return_value="[]"),
-            patch("src.runner.gh.get_issue", return_value={"comments": []}),
-            patch("src.runner._detect_repo_context", return_value=""),
-            patch("pathlib.Path.exists", fake_exists),
-        ):
-            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
-
-    assert "Lessons learned" in prompt
-    assert "shlex.quote" in prompt
 
 
 # ── _planning_hash ────────────────────────────────────────────────────────────
