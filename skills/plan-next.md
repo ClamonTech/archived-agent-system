@@ -26,8 +26,10 @@ Output a JSON object with two keys:
   "create": [
     {
       "title": "Short descriptive title",
-      "body": "Detailed description:\n- What to implement\n- Why it's needed\n- Acceptance criteria",
-      "priority": "high|medium|low"
+      "body": "## What\nOne paragraph.\n\n## Acceptance Criteria\n- [ ] Criterion 1\n- [ ] Criterion 2\n\n## Verify\n`pytest tests/test_feature.py -q`\n\n## Dependencies\nNone",
+      "priority": "high|medium|low",
+      "verify_command": "pytest tests/test_feature.py -q",
+      "depends_on": []
     }
   ]
 }
@@ -46,7 +48,6 @@ Output a JSON object with two keys:
 - Only create issues that **directly advance** the PROJECT.md goal
 - Each issue must be small enough for one agent to solve in under 10 minutes
 - Be specific: "Add POST /api/steps endpoint with SQLite storage" not "add API"
-- Include acceptance criteria in the body
 - Don't duplicate existing open issues or work already in open PRs
 - Look at the actual file tree — don't create issues for things already built
 - Order by dependency: `high` = foundational/blocking, `medium` = features, `low` = polish
@@ -54,3 +55,41 @@ Output a JSON object with two keys:
 - If no test framework exists yet, the FIRST issue should be to set it up
 - Never plan for documentation, READMEs, or comments — focus on working code
 - Output `{"close": [], "create": []}` if the project goal is complete
+
+## Structured story format
+
+Every created issue MUST include these sections in the body:
+
+```
+## What
+One paragraph describing exactly what to build/fix.
+
+## Acceptance Criteria
+- [ ] Criterion 1 (specific, testable)
+- [ ] Criterion 2
+- [ ] Criterion 3
+
+## Verify
+Command(s) to verify this issue is done. Must exit 0 on success, non-zero on failure.
+Example: `python3 -m pytest tests/test_auth.py -q`
+Example: `curl -s http://localhost:3000/api/health | grep ok`
+Example: `python3 -c "from myapp.auth import login; assert login is not None"`
+
+## Dependencies
+List issue numbers this depends on (if any): #N, #M
+Or: None
+```
+
+Rules for acceptance criteria:
+- Each criterion must be **independently verifiable** — no vague language like "works well" or "is clean"
+- Use concrete outputs: "returns 200 with JSON body containing 'id' field", "file `src/auth.py` exists with class `AuthHandler`"
+- 2-5 criteria per issue — if you need more, the issue is too large, split it
+- At least one criterion must involve running tests
+
+Rules for verify commands:
+- Must be a shell command that can run non-interactively
+- Must exit 0 if the acceptance criteria are met
+- Prefer running the project's test suite with a specific test file/function
+- If no test exists yet, write a verify command that checks for expected files or imports
+- For web endpoints: use curl with grep or jq to check response
+- For libraries: use a python/node one-liner to import and assert

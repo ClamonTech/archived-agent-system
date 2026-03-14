@@ -268,14 +268,17 @@ def test_plan_fuzzy_duplicate_at_65_threshold_not_created():
     ratio = difflib.SequenceMatcher(None, s1, s2).ratio()
     assert 0.65 <= ratio < 0.85, f"Precondition failed: ratio={ratio:.3f}"
     open_issues = [_open_issue(1, "Improve error handling")]
-    proposed = [{"title": "Better error handling", "body": "body", "priority": "medium"}]
+    proposed = [{"title": "Better error handling", "body": _VALID_BODY, "priority": "medium"}]
     created = _run_plan(open_issues, proposed)
     assert created == []
 
 
+_VALID_BODY = "## What\nDo something.\n\n## Acceptance Criteria\n- [ ] Done\n\n## Verify\n`true`"
+
+
 def test_plan_distinct_title_is_created():
     open_issues = [_open_issue(1, "Add logging to runner")]
-    proposed = [{"title": "Implement retry backoff strategy", "body": "body", "priority": "medium"}]
+    proposed = [{"title": "Implement retry backoff strategy", "body": _VALID_BODY, "priority": "medium"}]
     created = _run_plan(open_issues, proposed)
     assert created == ["Implement retry backoff strategy"]
 
@@ -286,7 +289,7 @@ def test_plan_distinct_title_is_created():
 def test_plan_fuzzy_duplicate_between_65_and_85_not_created():
     # ratio ~0.756 — above new threshold (0.65) but below old (0.85)
     open_issues = [_open_issue(1, "Add config validation")]
-    proposed = [{"title": "Config validation checks", "body": "body", "priority": "medium"}]
+    proposed = [{"title": "Config validation checks", "body": _VALID_BODY, "priority": "medium"}]
     created = _run_plan(open_issues, proposed)
     assert created == []
 
@@ -294,8 +297,8 @@ def test_plan_fuzzy_duplicate_between_65_and_85_not_created():
 def test_plan_mixed_dedup_and_new():
     open_issues = [_open_issue(1, "Add logging to runner")]
     proposed = [
-        {"title": "Add logging to runner", "body": "", "priority": "low"},
-        {"title": "Implement health checks", "body": "", "priority": "medium"},
+        {"title": "Add logging to runner", "body": _VALID_BODY, "priority": "low"},
+        {"title": "Implement health checks", "body": _VALID_BODY, "priority": "medium"},
     ]
     created = _run_plan(open_issues, proposed)
     assert created == ["Implement health checks"]

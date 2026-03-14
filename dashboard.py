@@ -315,6 +315,47 @@ def view_events(repo: str) -> str:
     return _page(f"Events: {repo}", back + table)
 
 
+# ── Health check ──────────────────────────────────────────────────────────────
+
+def _health_check() -> dict:
+    """Return structured health data for all configured repos."""
+    repos = _load_config()
+    repo_health = []
+    overall = "healthy"
+
+    for repo in repos:
+        run_state = _load_run_state(repo)
+        repo_state = _load_repo_state(repo)
+        events = read_events(repo, limit=100)
+        level = circuit_breaker_level(run_state)
+        cf = repo_state.get("consecutive_failures", 0)
+        color = health_color(level, cf)
+
+        if color == "red":
+            overall = "unhealthy"
+        elif color in ("orange", "yellow") and overall == "healthy":
+            overall = "degraded"
+
+        recent = run_state.get("recent_ticks", [])[-3:]
+        repo_health.append({
+            "repo": repo,
+            "status": color,
+            "circuit_breaker": level,
+            "consecutive_failures": cf,
+            "total_runs": repo_state.get("total_runs", 0),
+            "total_failures": repo_state.get("total_failures", 0),
+            "last_run": last_run_ts(events),
+            "recent_solved": sum(t.get("solved", 0) for t in recent),
+            "recent_failed": sum(t.get("failed", 0) for t in recent),
+        })
+
+    return {
+        "status": overall,
+        "repos": repo_health,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # ── HTTP server ───────────────────────────────────────────────────────────────
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -329,11 +370,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_json(self, data: dict, status: int = 200):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
-            if path == "/":
+            if path == "/health":
+                self._send_json(_health_check())
+            elif path == "/":
                 self._send_html(view_overview())
             elif path.startswith("/repo/"):
                 rest = path[len("/repo/"):]

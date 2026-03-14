@@ -90,6 +90,7 @@ def _detect_repo_context(repo_dir: Path) -> str:
         ("pyproject.toml", "pyproject.toml"), ("requirements.txt", "pip"),
         ("Cargo.toml", "Cargo"), ("go.mod", "Go modules"), ("Gemfile", "Bundler"),
         ("composer.json", "Composer"), ("build.gradle", "Gradle"), ("pom.xml", "Maven"),
+        ("Package.swift", "Swift Package Manager"),
     ]
     pkg = None
     for filename, name in pkg_managers:
@@ -104,6 +105,7 @@ def _detect_repo_context(repo_dir: Path) -> str:
         ("vitest.config.ts", "Vitest"), ("vitest.config.js", "Vitest"),
         (".mocharc.yml", "Mocha"), (".mocharc.json", "Mocha"),
         ("karma.conf.js", "Karma"),
+        ("Package.swift", "XCTest"),
     ]
     test_fw = None
     for filename, name in test_frameworks:

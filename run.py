@@ -49,6 +49,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "limits": dict,
     "max_agent_timeout": int,
     "budget_usd_per_tick": float,
+    "notifications": dict,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -226,12 +227,48 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Preview without running agents")
     parser.add_argument("--webhook", action="store_true", help="Webhook-triggered run — skip backoff and state checks")
     parser.add_argument("--force-plan", action="store_true", help="Force planning even if inputs are unchanged")
+    parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
+    parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
+    parser.add_argument("--brainstorm", metavar="REPO", help="Interactive brainstorming to generate PROJECT.md")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
 
     if args.setup:
         setup_cron(args.config)
+        return
+
+    if args.validate:
+        try:
+            config = load_config(args.config)
+            repos = config.get("repos", [])
+            print(f"Config valid: {len(repos)} repo(s) configured")
+            for rc in repos:
+                print(f"  - {rc['repo']}")
+        except (FileNotFoundError, yaml.YAMLError, ValueError) as e:
+            print(f"Config error: {e}", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    if args.init:
+        from src.init_repo import init_repo
+        init_repo(args.init, args.config)
+        return
+
+    if args.brainstorm:
+        from src.brainstorm import brainstorm_and_save
+        check_dependencies()
+        repo_cfg = {}
+        try:
+            config = load_config(args.config)
+            for rc in config.get("repos", []):
+                if rc["repo"] == args.brainstorm:
+                    repo_cfg = rc
+                    break
+        except (FileNotFoundError, yaml.YAMLError):
+            pass
+        brainstorm_and_save(args.brainstorm, args.config,
+                            model=repo_cfg.get("model", "sonnet"))
         return
 
     check_dependencies()
@@ -292,6 +329,7 @@ def main():
             force_plan=args.force_plan,
             max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
             budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
+            notifications=repo_cfg.get("notifications", {}),
         )
 
         # Success — reset failure counter

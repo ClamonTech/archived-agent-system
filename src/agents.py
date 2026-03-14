@@ -21,6 +21,7 @@ AGENT_TOOLS = [
     "Bash(git:*)", "Bash(npm:*)",
     "Bash(make:*)", "Bash(pytest:*)",
     "Bash(node:*)", "Bash(cargo:*)", "Bash(go:*)",
+    "Bash(swift:*)", "Bash(xcodebuild:*)",
 ]
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from src import gh, agents
 from src.claude import load_skill, _git
+from src.prd_validation import validate_planned_issues
 from src.state import LABEL_ABANDONED, _get_lifetime_issues_created
 from src.solve import _extract_issue_from_pr, LABEL_AGENT
 
@@ -220,6 +221,12 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         logger.info(f"Planning: at capacity ({open_count}/{max_open_issues}), skipping creation.")
         return
 
+    # PRD validation — reject issues that are too vague or missing structure
+    to_create, rejected = validate_planned_issues(to_create)
+    if not to_create:
+        logger.info("Planning: all proposed issues rejected by validation.")
+        return
+
     slots = max(0, max_open_issues - (open_count - closed_count))
     existing_titles = [i["title"] for i in all_issues]
 
@@ -231,6 +238,17 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         priority = issue_data.get("priority", "medium")
         if not title:
             continue
+
+        # Append verify command to body if provided as a separate field
+        verify_cmd = issue_data.get("verify_command", "")
+        if verify_cmd and "## Verify" not in body:
+            body += f"\n\n## Verify\n`{verify_cmd}`"
+
+        # Append dependencies to body if provided as a separate field
+        deps = issue_data.get("depends_on", [])
+        if deps and "## Dependencies" not in body:
+            dep_refs = ", ".join(f"#{n}" for n in deps)
+            body += f"\n\n## Dependencies\n{dep_refs}"
 
         title_lower = title.lower()
         duplicate = False

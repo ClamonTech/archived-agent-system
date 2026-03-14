@@ -38,7 +38,7 @@ from src.solve import (
     process_issue, _merge_issue, _extract_issue_from_pr, _extract_branch,
     _parse_solve_response, _find_branch, _count_failures, _estimate_complexity,
     _solve_only, _resolve_conflicts_lightweight, _analyze_abandoned_issue,
-    _analyze_for_retry,
+    _analyze_for_retry, _extract_verify_command,
     LABEL_AUTOFIX, LABEL_AGENT, MAX_RETRIES,
 )
 from src.planner import plan_and_create_issues, _planning_hash
@@ -50,6 +50,11 @@ from src.retrospective import (
     _run_retrospective, _collect_run_signals, _execute_retrospective_actions,
     LABEL_NEEDS_HUMAN,
 )
+from src.cli_output import (
+    print_run_header, print_issue_solved, print_issue_failed,
+    print_issue_skipped, print_circuit_breaker, print_run_summary,
+)
+from src.brainstorm import is_greenfield
 
 # Re-export for tests and external consumers
 from src.prompts import _build_issue_prompt, _detect_repo_context, _append_lesson, _read_lessons, _LESSONS_MAX_ENTRIES  # noqa: F401
@@ -186,16 +191,37 @@ def _prune_stale_remote_branches(repo_dir: Path, default_branch: str, repo: str)
 
 # ── Issue management ─────────────────────────────────────────────────────────
 
+def _parse_dependencies(issue: dict) -> set[int]:
+    """Extract issue numbers this issue depends on from body text."""
+    body = (issue.get("body") or "").lower()
+    deps: set[int] = set()
+    for pattern in (r'depends\s+on\s+#(\d+)', r'blocked\s+by\s+#(\d+)',
+                    r'after\s+#(\d+)', r'requires\s+#(\d+)'):
+        for m in re.finditer(pattern, body):
+            deps.add(int(m.group(1)))
+    return deps
+
+
 def _sort_by_priority(issues: list[dict]) -> list[dict]:
-    """Sort issues: high priority first, then medium, then low, then unlabeled."""
+    """Sort issues: dependencies first, then high priority, then medium, low, unlabeled."""
     priority_order = {"priority:high": 0, "priority:medium": 1, "priority:low": 2}
 
+    # Build dependency map
+    issue_numbers = {i["number"] for i in issues}
+    deps_map = {i["number"]: _parse_dependencies(i) & issue_numbers for i in issues}
+
+    # Issues whose dependencies are all outside the current batch go first
     def key(issue):
+        number = issue["number"]
+        has_unresolved_deps = bool(deps_map.get(number))
         labels = get_label_names(issue)
+        pri = 3
         for label, order in priority_order.items():
             if label in labels:
-                return order
-        return 3
+                pri = order
+                break
+        # Unresolved deps go last within their priority tier
+        return (has_unresolved_deps, pri)
 
     return sorted(issues, key=key)
 
@@ -295,7 +321,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         issues_per_tick: int = 2, dry_run: bool = False,
         max_issues_created: int = 0, rules: str = "",
         limits: dict | None = None, force_plan: bool = False,
-        max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None):
+        max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None,
+        notifications: dict | None = None):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -328,6 +355,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     logger.info(f"=== Run started for {repo} (parallel={max_parallel}, "
                 f"auto_merge={auto_merge}) ===")
+    print_run_header(repo, max_parallel, auto_merge)
     _log_event(repo, "run_started", {"parallel": max_parallel, "auto_merge": auto_merge,
                                       "tuning": _tuning if _tuning else None})
     _prune_logs(repo)
@@ -336,6 +364,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     breaker_reason, breaker_level = _check_circuit_breaker(repo)
     if breaker_reason and not dry_run:
         logger.warning(f"⚡ {breaker_reason}")
+        print_circuit_breaker(breaker_level, breaker_reason)
         if breaker_level == "pause":
             logger.warning("Skipping solve phase this tick. Planning still runs.")
         elif breaker_level == "throttle":
@@ -352,6 +381,13 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     cleanup_orphaned_worktrees(repo_dir)
     default_branch = get_default_branch(repo_dir)
     logger.info(f"Default branch: {default_branch}")
+
+    # Greenfield detection — switch to sequential mode for new repos
+    _greenfield = is_greenfield(repo_dir)
+    if _greenfield and not dry_run:
+        logger.info("🌱 Greenfield repo detected — switching to sequential mode")
+        max_parallel = 1
+        issues_per_tick = max(issues_per_tick, 5)
 
     _prune_stale_remote_branches(repo_dir, default_branch, repo)
 
@@ -515,20 +551,28 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                     if isinstance(solved, tuple):
                         branch, agent_result, eff_timeout, usage = solved
                         if auto_merge:
-                            _try_merge(issue, branch, agent_result, eff_timeout, usage)
+                            merged = _try_merge(issue, branch, agent_result, eff_timeout, usage)
+                            if merged:
+                                print_issue_solved(issue["number"], issue["title"])
+                            else:
+                                print_issue_failed(issue["number"], issue["title"])
                         else:
                             _cleanup_issue(issue)
                             run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
+                            print_issue_skipped(issue["number"], issue["title"], "pr-created")
                     elif isinstance(solved, str):
                         _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
+                        print_issue_skipped(issue["number"], issue["title"], solved)
                     elif solved is None:
                         _cleanup_issue(issue)
                         run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
+                        print_issue_failed(issue["number"], issue["title"], "agent failed")
                 except Exception as e:
                     _cleanup_issue(issue)
                     logger.error(f"Unexpected error: {e}")
                     run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
+                    print_issue_failed(issue["number"], issue["title"], str(e))
 
                 # Budget check: stop submitting if per-tick budget is exhausted
                 _tick_cost = sum(o.get("cost_usd", 0.0) for o in run_outcomes)
@@ -659,4 +703,20 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
 
     _log_event(repo, "run_finished", {"duration_s": round(duration_s, 1),
                                       "solved": solved_count, "failed": failed_count})
+
+    if not dry_run:
+        print_run_summary(run_outcomes, planned_issues, duration_s,
+                          cost_usd=tick_cost_usd if tick_cost_usd else None)
+
+    # Send notifications
+    _notif_cfg = notifications or {}
+    if _notif_cfg.get("webhook_url") and not dry_run:
+        try:
+            from src.notifications import notify_run_complete, notify_circuit_breaker
+            notify_run_complete(repo, run_outcomes, duration_s, _notif_cfg)
+            if breaker_reason and breaker_level in ("throttle", "pause"):
+                notify_circuit_breaker(repo, breaker_level, breaker_reason, _notif_cfg)
+        except Exception as e:
+            logger.warning(f"  [notify] failed: {e}")
+
     logger.info(f"=== Run complete in {duration_s:.1f}s ===")

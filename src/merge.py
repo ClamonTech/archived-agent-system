@@ -6,6 +6,7 @@ from pathlib import Path
 
 from src import gh
 from src.claude import _git
+from src.code_quality import check_diff_quality, format_quality_report
 from src.diff_security import _check_diff_size
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,71 @@ class MergeConflict(Exception):
     pass
 
 
+def _run_verify_command(repo_dir: Path, verify_command: str, timeout: int = 60) -> tuple[bool, str]:
+    """Run an issue-specific verify command. Returns (passed, output)."""
+    if not verify_command or not verify_command.strip():
+        return True, ""
+
+    # Strip markdown backticks if present
+    cmd = verify_command.strip().strip("`")
+    if not cmd:
+        return True, ""
+
+    logger.info(f"  [verify] running: {cmd}")
+    try:
+        result = subprocess.run(
+            cmd, shell=True, cwd=str(repo_dir),
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"Verify command timed out after {timeout}s"
+
+    if result.returncode != 0:
+        output = (result.stdout[-300:] + "\n" + result.stderr[-300:]).strip()
+        logger.warning(f"  [verify FAILED] exit {result.returncode}")
+        return False, output
+
+    logger.info(f"  [verify passed]")
+    return True, ""
+
+
+def _run_build_check(repo_dir: Path, timeout: int = 120) -> bool:
+    """Run build command if detectable. Returns True if build passed (or no build system found)."""
+    builders = [
+        ("npm run build", ["package.json"]),
+        ("cargo build", ["Cargo.toml"]),
+        ("swift build", ["Package.swift"]),
+        ("go build ./...", ["go.mod"]),
+    ]
+    for cmd, check_files in builders:
+        if any((repo_dir / f).exists() for f in check_files):
+            # For npm, check if "build" script exists in package.json
+            if cmd.startswith("npm run build"):
+                try:
+                    import json
+                    pkg = json.loads((repo_dir / "package.json").read_text())
+                    if "build" not in pkg.get("scripts", {}):
+                        continue
+                except Exception:
+                    continue
+
+            logger.info(f"  [build check] running: {cmd}")
+            try:
+                result = subprocess.run(
+                    cmd, shell=True, cwd=str(repo_dir),
+                    capture_output=True, text=True, timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                logger.error(f"  [build check TIMEOUT] {cmd} exceeded {timeout}s")
+                return False
+            if result.returncode != 0:
+                logger.error(f"  [build check FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
+                return False
+            logger.info(f"  [build check passed]")
+            return True
+    return True
+
+
 def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
     """Run tests on main after merge. Returns True if passed (or no tests exist)."""
     runners = [
@@ -26,6 +92,7 @@ def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
         ("make test", ["Makefile"]),
         ("cargo test", ["Cargo.toml"]),
         ("go test ./...", ["go.mod"]),
+        ("swift test", ["Package.swift"]),
     ]
     ran_any = False
     for cmd, check_files in runners:
@@ -73,10 +140,23 @@ def _rebase_branch(branch: str, repo_dir: Path, default_branch: str = "main") ->
 def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch: str = "main",
                   max_changed_files: int = MAX_CHANGED_FILES,
                   max_changed_lines: int = MAX_CHANGED_LINES,
-                  smoke_test_timeout: int = 120) -> str:
+                  smoke_test_timeout: int = 120,
+                  verify_command: str = "") -> str:
     """Merge branch into default branch, run smoke tests, tag, push. Auto-reverts on test failure."""
     _git("fetch origin", repo_dir)
     _check_diff_size(branch, repo_dir, default_branch, max_changed_files, max_changed_lines)
+
+    # Run code quality checks (informational, non-blocking)
+    quality_warnings = check_diff_quality(branch, repo_dir, default_branch)
+    if quality_warnings:
+        try:
+            report = format_quality_report(quality_warnings)
+            m = __import__("re").match(r"issue-(\d+)/", branch)
+            if m and report:
+                repo_name = str(repo_dir.name).replace("_", "/")
+                gh.comment(repo_name, int(m.group(1)), f"## 🤖 Agent\n\n{report}")
+        except Exception:
+            pass
 
     _git(f"checkout {default_branch}", repo_dir)
     _git(f"pull origin {default_branch}", repo_dir)
@@ -100,10 +180,26 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
             pass
         raise MergeConflict(f"Merge conflict on {branch}") from e
 
+    if not _run_build_check(repo_dir, smoke_test_timeout):
+        logger.warning(f"  [reverting] #{issue_number}: build check failed after merge")
+        _git("reset --hard HEAD~1", repo_dir)
+        raise RuntimeError(f"Build check failed after merging {branch} — reverted")
+
     if not _run_smoke_tests(repo_dir, smoke_test_timeout):
         logger.warning(f"  [reverting] #{issue_number}: smoke tests failed after merge")
         _git("reset --hard HEAD~1", repo_dir)
         raise RuntimeError(f"Smoke tests failed after merging {branch} — reverted")
+
+    # Per-issue verification (runs after smoke tests pass)
+    if verify_command:
+        verify_ok, verify_output = _run_verify_command(repo_dir, verify_command)
+        if not verify_ok:
+            logger.warning(f"  [reverting] #{issue_number}: verify command failed after merge")
+            _git("reset --hard HEAD~1", repo_dir)
+            raise RuntimeError(
+                f"Verify command failed after merging {branch} — reverted.\n"
+                f"Command: {verify_command}\n{verify_output}"
+            )
 
     _git(f"push origin {default_branch}", repo_dir)
 

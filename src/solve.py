@@ -11,7 +11,7 @@ from pathlib import Path
 from src import gh, agents
 from src.agents import ClaudeQuotaError
 from src.claude import ask, _git
-from src.merge import _merge_branch, _create_pr, MergeConflict, MAX_CHANGED_FILES, MAX_CHANGED_LINES
+from src.merge import _merge_branch, _create_pr, MergeConflict, MAX_CHANGED_FILES, MAX_CHANGED_LINES, _run_verify_command
 from src.prompts import _build_issue_prompt, _append_lesson
 from src.diff_security import DiffTooLarge, DiffSuspicious, _INJECTION_PATTERNS
 from src.logging_utils import _log_event, _read_log_tail, _detect_stuck_agent
@@ -24,6 +24,44 @@ _AGENT_ROOT = Path(__file__).resolve().parent.parent
 LABEL_AUTOFIX = "autofix"
 LABEL_AGENT = "agent-created"
 MAX_RETRIES = 3
+
+
+def _extract_verify_command(issue: dict) -> str:
+    """Extract verify command from issue body's ## Verify section.
+    If multiple commands are found, joins them with ' && '."""
+    body = issue.get("body") or ""
+    # Look for ## Verify section
+    m = re.search(r'##\s*Verify\s*\n(.*?)(?=\n##|\Z)', body, re.DOTALL)
+    if not m:
+        return ""
+    section = m.group(1).strip()
+
+    # Extract all backtick-wrapped commands from non-example lines
+    commands = []
+    for line in section.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("example"):
+            continue
+        cmd_match = re.search(r'`([^`]+)`', stripped)
+        if cmd_match:
+            cmd = cmd_match.group(1).strip()
+            if cmd:
+                commands.append(cmd)
+
+    if commands:
+        return " && ".join(commands)
+
+    # Fallback: any backtick command
+    cmd_match = re.search(r'`([^`]+)`', section)
+    if cmd_match:
+        return cmd_match.group(1).strip()
+
+    # Fallback: first non-empty line that looks like a command
+    for line in section.splitlines():
+        line = line.strip().lstrip("- ")
+        if line and not line.startswith("Example") and not line.startswith("#"):
+            return line
+    return ""
 
 
 def _extract_issue_from_pr(pr: dict) -> int | None:
@@ -421,10 +459,12 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
 
     number = issue["number"]
+    verify_cmd = _extract_verify_command(issue)
 
     try:
         version = _merge_branch(branch, number, repo_dir, default_branch,
-                                max_changed_files, max_changed_lines, smoke_test_timeout)
+                                max_changed_files, max_changed_lines, smoke_test_timeout,
+                                verify_command=verify_cmd)
     except DiffTooLarge as e:
         raise RuntimeError(f"Changes too large: {e}. Branch `{branch}` available for review.") from e
     except DiffSuspicious:
