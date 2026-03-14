@@ -318,11 +318,12 @@ def _sweep_pr_status(repo: str):
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         max_open_issues: int = 30, model: str = "sonnet",
         agent_timeout: int = 600, stale_timeout: int = 900,
-        issues_per_tick: int = 2, dry_run: bool = False,
+        issues_per_tick: int = 0, dry_run: bool = False,
         max_issues_created: int = 0, rules: str = "",
         limits: dict | None = None, force_plan: bool = False,
         max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None,
-        notifications: dict | None = None):
+        notifications: dict | None = None,
+        max_tick_duration: int = 1800):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -387,7 +388,17 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if _greenfield and not dry_run:
         logger.info("🌱 Greenfield repo detected — switching to sequential mode")
         max_parallel = 1
-        issues_per_tick = max(issues_per_tick, 5)
+
+    # Time-based issue selection: pick a batch that fits within remaining time.
+    # issues_per_tick=0 means unlimited (bounded only by max_tick_duration).
+    # For backward compat, issues_per_tick>0 still caps the batch size.
+    _elapsed = time.time() - start
+    _remaining = max_tick_duration - _elapsed
+    # Estimate how many issues we can fit based on agent_timeout
+    _time_batch = max(1, int(_remaining / max(agent_timeout, 60))) if _remaining > agent_timeout else 1
+    _effective_batch = _time_batch * max_parallel
+    if issues_per_tick > 0:
+        _effective_batch = min(_effective_batch, issues_per_tick)
 
     _prune_stale_remote_branches(repo_dir, default_branch, repo)
 
@@ -417,7 +428,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         if skipped:
             logger.info(f"  [retro tuning] skipping issues: {[i['number'] for i in skipped]}")
         to_solve = [i for i in to_solve if i["number"] not in _skip]
-    to_solve = _sort_by_priority(to_solve)[:issues_per_tick]
+    to_solve = _sort_by_priority(to_solve)[:_effective_batch]
     # Sequenced issues: only allow one from the sequenced set per tick
     if _sequenced:
         sequenced_in_batch = [i for i in to_solve if i["number"] in _sequenced]
@@ -581,8 +592,12 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                         logger.info(f"  [budget] ${_tick_cost:.4f} >= ${budget_usd_per_tick:.2f} — no more submissions this tick")
                     continue
 
-                # Backfill: if we have capacity, check for new eligible issues
-                if total_submitted < issues_per_tick:
+                # Backfill: if we have time remaining, check for new eligible issues
+                _tick_elapsed = time.time() - start
+                _tick_remaining = max_tick_duration - _tick_elapsed
+                _has_time = _tick_remaining > agent_timeout
+                _under_cap = issues_per_tick == 0 or total_submitted < issues_per_tick
+                if _has_time and _under_cap:
                     try:
                         fresh = gh.list_open_issues(repo)
                         candidates = [
@@ -594,7 +609,11 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                             candidates = [i for i in candidates if i["number"] not in _skip]
                         candidates = _sort_by_priority(candidates)
 
-                        slots = issues_per_tick - total_submitted
+                        # How many more can we fit?
+                        _time_slots = max(1, int(_tick_remaining / max(agent_timeout, 60)))
+                        slots = _time_slots
+                        if issues_per_tick > 0:
+                            slots = min(slots, issues_per_tick - total_submitted)
                         for new_issue in candidates[:slots]:
                             if _sequenced and new_issue["number"] in _sequenced:
                                 active_sequenced = (submitted_numbers & _sequenced) - {

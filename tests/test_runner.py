@@ -273,7 +273,7 @@ def test_plan_fuzzy_duplicate_at_65_threshold_not_created():
     assert created == []
 
 
-_VALID_BODY = "## What\nDo something.\n\n## Acceptance Criteria\n- [ ] Done\n\n## Verify\n`true`"
+_VALID_BODY = "## What\nImplement the feature as described.\n\n## Acceptance Criteria\n- [ ] Function exists and returns expected output\n\n## Verify\n`python3 -m pytest tests/ -q`"
 
 
 def test_plan_distinct_title_is_created():

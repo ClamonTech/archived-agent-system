@@ -221,14 +221,15 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
         logger.info(f"Planning: at capacity ({open_count}/{max_open_issues}), skipping creation.")
         return
 
-    # PRD validation — reject issues that are too vague or missing structure
-    to_create, rejected = validate_planned_issues(to_create)
+    existing_titles = [i["title"] for i in all_issues]
+
+    # PRD validation — reject issues that are too vague, missing structure, or duplicate
+    to_create, rejected = validate_planned_issues(to_create, existing_titles=existing_titles)
     if not to_create:
         logger.info("Planning: all proposed issues rejected by validation.")
         return
 
     slots = max(0, max_open_issues - (open_count - closed_count))
-    existing_titles = [i["title"] for i in all_issues]
 
     created = 0
     skipped = 0

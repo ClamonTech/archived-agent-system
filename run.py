@@ -50,6 +50,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "max_agent_timeout": int,
     "budget_usd_per_tick": float,
     "notifications": dict,
+    "max_tick_duration": int,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -230,6 +231,9 @@ def main():
     parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
     parser.add_argument("--brainstorm", metavar="REPO", help="Interactive brainstorming to generate PROJECT.md")
+    parser.add_argument("--max-tick-duration", type=int, help="Max seconds per tick (default: config or 1800)")
+    parser.add_argument("--continuous", action="store_true",
+                        help="Run ticks back-to-back until no issues remain (greenfield mode)")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
@@ -321,7 +325,7 @@ def main():
             model=repo_cfg.get("model", "sonnet"),
             agent_timeout=args.agent_timeout or repo_cfg.get("agent_timeout", 600),
             stale_timeout=args.stale_timeout or repo_cfg.get("stale_timeout", 900),
-            issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 2),
+            issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 0),
             dry_run=args.dry_run,
             max_issues_created=repo_cfg.get("max_issues_created", 0),
             rules=repo_cfg.get("rules", ""),
@@ -330,6 +334,7 @@ def main():
             max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
             budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
             notifications=repo_cfg.get("notifications", {}),
+            max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
         )
 
         # Success — reset failure counter
@@ -353,7 +358,59 @@ def main():
             logger.error("🚨 SYSTEM CRITICAL — 10 consecutive failures, will run only 1 in 4 ticks")
 
         # Exit non-zero so cron logs show failure
-        sys.exit(1)
+        if not args.continuous:
+            sys.exit(1)
+
+    # Continuous mode: keep running ticks until no issues remain
+    if args.continuous and not args.dry_run:
+        tick = 1
+        while True:
+            tick += 1
+            try:
+                all_issues = __import__("src.gh", fromlist=["list_open_issues"]).list_open_issues(args.repo)
+                from src.state import ALL_STATUS_LABELS, get_label_names
+                unsolved = [i for i in all_issues if not get_label_names(i) & ALL_STATUS_LABELS]
+                if not unsolved:
+                    logger.info(f"🏁 Continuous mode: no unsolved issues remain after {tick} ticks. Done.")
+                    break
+                logger.info(f"🔄 Continuous mode: tick {tick}, {len(unsolved)} issues remaining")
+            except Exception:
+                break
+
+            state = _load_state(args.repo)
+            state.total_runs += 1
+            now = datetime.now().isoformat(timespec="seconds")
+            try:
+                run(
+                    repo=args.repo,
+                    max_parallel=args.max_parallel or repo_cfg.get("max_parallel", 3),
+                    auto_merge=not args.no_auto_merge and repo_cfg.get("auto_merge", True),
+                    max_open_issues=repo_cfg.get("max_open_issues", 30),
+                    model=repo_cfg.get("model", "sonnet"),
+                    agent_timeout=args.agent_timeout or repo_cfg.get("agent_timeout", 600),
+                    stale_timeout=args.stale_timeout or repo_cfg.get("stale_timeout", 900),
+                    issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 0),
+                    max_issues_created=repo_cfg.get("max_issues_created", 0),
+                    rules=repo_cfg.get("rules", ""),
+                    limits=repo_cfg.get("limits", {}),
+                    force_plan=True,
+                    max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
+                    budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
+                    notifications=repo_cfg.get("notifications", {}),
+                    max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
+                )
+                state.consecutive_failures = 0
+                state.last_success = now
+                _save_state(args.repo, state)
+            except Exception as e:
+                state.consecutive_failures += 1
+                state.total_failures += 1
+                state.last_error = f"{now}: {type(e).__name__}: {str(e)[:200]}"
+                _save_state(args.repo, state)
+                logger.error(f"💥 Continuous tick {tick} failed: {e}")
+                if state.consecutive_failures >= 3:
+                    logger.error("🛑 Continuous mode: 3 consecutive failures, stopping.")
+                    break
 
 
 if __name__ == "__main__":

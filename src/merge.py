@@ -8,6 +8,7 @@ from src import gh
 from src.claude import _git
 from src.code_quality import check_diff_quality, format_quality_report
 from src.diff_security import _check_diff_size
+from src.lint import run_lint
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,12 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
         logger.warning(f"  [reverting] #{issue_number}: build check failed after merge")
         _git("reset --hard HEAD~1", repo_dir)
         raise RuntimeError(f"Build check failed after merging {branch} — reverted")
+
+    lint_ok, lint_output = run_lint(repo_dir, timeout=smoke_test_timeout)
+    if not lint_ok:
+        logger.warning(f"  [reverting] #{issue_number}: lint failed after merge")
+        _git("reset --hard HEAD~1", repo_dir)
+        raise RuntimeError(f"Lint failed after merging {branch} — reverted.\n{lint_output}")
 
     if not _run_smoke_tests(repo_dir, smoke_test_timeout):
         logger.warning(f"  [reverting] #{issue_number}: smoke tests failed after merge")
