@@ -10,14 +10,14 @@ Uses [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) with your
 
 | Doc | What it covers |
 |-----|----------------|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Module map, data flow, concurrency model |
-| [GETTING-STARTED.md](GETTING-STARTED.md) | Step-by-step setup guide |
-| [WORKFLOW.md](WORKFLOW.md) | How the solve/plan cycle works |
-| [CHEATSHEET.md](CHEATSHEET.md) | Quick reference for common commands |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common issues and fixes |
-| [BAD-PATTERNS.md](BAD-PATTERNS.md) | Anti-patterns to avoid |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Development guide |
-| [SECURITY.md](SECURITY.md) | Full security model |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Module map, data flow, concurrency model |
+| [GETTING-STARTED.md](docs/GETTING-STARTED.md) | Step-by-step setup guide |
+| [WORKFLOW.md](docs/WORKFLOW.md) | How the solve/plan cycle works |
+| [CHEATSHEET.md](docs/CHEATSHEET.md) | Quick reference for common commands |
+| [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common issues and fixes |
+| [BAD-PATTERNS.md](docs/BAD-PATTERNS.md) | Anti-patterns to avoid |
+| [CONTRIBUTING.md](docs/CONTRIBUTING.md) | Development guide |
+| [SECURITY.md](docs/SECURITY.md) | Full security model |
 
 ## ⚡ How it works
 
@@ -269,7 +269,7 @@ agent-system/
 └── logs/                  # Run summaries, per-issue logs, events, audit trail
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module map and data flow diagrams.
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full module map and data flow diagrams.
 
 ### Key design decisions
 
@@ -310,7 +310,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md#health--self-healing) for details on failu
 
 ## 🔒 Security
 
-See [SECURITY.md](SECURITY.md) for the full security model — input validation, diff scanning, agent sandboxing, and trust model.
+See [SECURITY.md](docs/SECURITY.md) for the full security model — input validation, diff scanning, agent sandboxing, and trust model.
 
 ## 🏷️ Issue labels
 

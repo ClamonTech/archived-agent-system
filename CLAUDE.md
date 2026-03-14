@@ -39,8 +39,9 @@
 - `src/logging_utils.py` — event logging, summaries, pruning
 - `src/state.py` — typed state persistence, circuit breaker, atomic writes
 - `skills/` — markdown prompts injected into agent calls
-- `daemon.py` — config-driven loop runner, pulls latest code before each run
-- `run.py` — single-run entry point with CLI commands (--init, --validate, --brainstorm)
+- `run.py` — single-run entry point + loop mode (--loop) + CLI commands (--init, --validate, --brainstorm)
+- `server.py` — unified dashboard + webhook server
+- `dashboard.py` — dashboard views (imported by server.py)
 
 ## Important patterns
 - Git operations on the shared repo clone must use `repo_git_lock` (from `src/claude.py`)

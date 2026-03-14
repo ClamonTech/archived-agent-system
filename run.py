@@ -15,8 +15,11 @@ import argparse
 import fcntl
 import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -232,6 +235,8 @@ def main():
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
     parser.add_argument("--brainstorm", metavar="REPO", help="Interactive brainstorming to generate PROJECT.md")
     parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this, running agents finish (default: 1800s)")
+    parser.add_argument("--loop", action="store_true", help="Run in daemon loop mode (repeats ticks)")
+    parser.add_argument("--interval", type=int, help="Seconds between ticks in loop mode (default: config or 900, 0 = continuous)")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
@@ -356,7 +361,116 @@ def main():
             logger.error("🚨 SYSTEM CRITICAL — 10 consecutive failures, will run only 1 in 4 ticks")
 
         # Exit non-zero so cron logs show failure
-        sys.exit(1)
+        if not args.loop:
+            sys.exit(1)
+
+    # ── Loop mode (replaces daemon.py) ────────────────────────────────────────
+
+    if not args.loop:
+        return
+
+    interval_s = args.interval
+    if interval_s is None:
+        interval_s = repo_cfg.get("interval", 900)
+    continuous = interval_s == 0
+
+    _stop = threading.Event()
+
+    def _handle_signal(sig, frame):
+        print(f"\n⏹ Received signal {sig}, shutting down after current tick...")
+        _stop.set()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    mode = "continuous" if continuous else f"every {interval_s}s ({interval_s // 60}min)"
+    print(f"\n🔁 Loop started — {mode}")
+
+    _FILES_TO_CHECK = ["run.py", "src/runner.py", "src/agents.py", "src/claude.py", "src/gh.py"]
+    consecutive_idle = 0
+    tick = 1
+
+    while not _stop.is_set():
+        # Self-update
+        try:
+            pull = subprocess.run(
+                ["git", "pull", "--rebase", "origin", "main"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if "Already up to date" not in pull.stdout:
+                check = subprocess.run(
+                    [sys.executable, "-m", "py_compile"] + _FILES_TO_CHECK,
+                    capture_output=True, text=True,
+                )
+                if check.returncode == 0:
+                    logger.info("🔄 Updated agent-system code")
+                else:
+                    logger.warning(f"⚠️  Syntax error after pull, reverting")
+                    subprocess.run(["git", "checkout", "HEAD", "--"] + _FILES_TO_CHECK,
+                                   capture_output=True)
+        except Exception:
+            pass
+
+        if _stop.is_set():
+            break
+
+        tick += 1
+        now = datetime.now().isoformat(timespec="seconds")
+        state = _load_state(args.repo)
+        state.total_runs += 1
+
+        logger.info(f"▶ Tick {tick}")
+        try:
+            run(
+                repo=args.repo,
+                max_parallel=args.max_parallel or repo_cfg.get("max_parallel", 3),
+                auto_merge=not args.no_auto_merge and repo_cfg.get("auto_merge", True),
+                max_open_issues=repo_cfg.get("max_open_issues", 30),
+                model=repo_cfg.get("model", "sonnet"),
+                agent_timeout=args.agent_timeout or repo_cfg.get("agent_timeout", 600),
+                stale_timeout=args.stale_timeout or repo_cfg.get("stale_timeout", 900),
+                issues_per_tick=args.issues_per_tick or repo_cfg.get("issues_per_tick", 0),
+                max_issues_created=repo_cfg.get("max_issues_created", 0),
+                rules=repo_cfg.get("rules", ""),
+                limits=repo_cfg.get("limits", {}),
+                force_plan=True,
+                max_agent_timeout=repo_cfg.get("max_agent_timeout", 1200),
+                budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
+                notifications=repo_cfg.get("notifications", {}),
+                max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
+            )
+            state.consecutive_failures = 0
+            state.last_success = now
+            _save_state(args.repo, state)
+            consecutive_idle = 0
+        except Exception as e:
+            state.consecutive_failures += 1
+            state.total_failures += 1
+            state.last_error = f"{now}: {type(e).__name__}: {str(e)[:200]}"
+            _save_state(args.repo, state)
+            logger.error(f"💥 Tick {tick} failed: {e}")
+            if state.consecutive_failures >= 3 and continuous:
+                logger.error("🛑 3 consecutive failures in continuous mode, stopping.")
+                break
+
+        if _stop.is_set():
+            break
+
+        if continuous:
+            try:
+                from src import gh as _gh
+                from src.state import ALL_STATUS_LABELS as _als, get_label_names as _gln
+                issues = _gh.list_open_issues(args.repo)
+                unsolved = [i for i in issues if not _gln(i) & _als]
+                if not unsolved:
+                    logger.info("🏁 No unsolved issues remain. Done.")
+                    break
+            except Exception:
+                pass
+        else:
+            _stop.wait(interval_s)
+
+    print("⏹ Loop stopped.")
 
 
 if __name__ == "__main__":

@@ -3,13 +3,13 @@
 #
 # Usage:
 #   agent run owner/repo              Run a single tick
-#   agent start owner/repo            Start daemon (periodic)
-#   agent start owner/repo --now      Start daemon (continuous, no delay)
+#   agent start owner/repo            Start loop (periodic)
+#   agent start owner/repo --now      Start loop (continuous, no delay)
 #   agent brainstorm owner/repo       Interactive project brainstorming
 #   agent init owner/repo             Auto-detect tech stack, generate config
 #   agent validate                    Check config.yaml for errors
 #   agent history [N]                 Show recent run summaries
-#   agent dashboard                   Start web dashboard
+#   agent server                      Start dashboard + webhook server
 #   agent status                      Show health check (JSON)
 #   agent dry-run owner/repo          Preview what would happen
 
@@ -24,13 +24,13 @@ _usage() {
 
 Commands:
   run REPO [flags]          Run a single tick for a repo
-  start REPO [flags]        Start the daemon loop
+  start REPO [flags]        Start the loop (periodic)
   start REPO --now          Continuous mode (no delay between ticks)
   brainstorm REPO           Interactive project brainstorming → PROJECT.md
   init REPO                 Auto-detect tech stack, generate config entry
   validate                  Validate config.yaml
   history [N]               Show last N run summaries (default: 10)
-  dashboard [--port N]      Start web monitoring dashboard
+  server [--port N]         Start dashboard + webhook server
   status                    Show health status (JSON)
   dry-run REPO              Preview what would happen without running agents
 
@@ -62,23 +62,16 @@ case "$CMD" in
         python3 run.py "$@"
         ;;
     start)
-        # Check for --now flag
-        ARGS=()
-        INTERVAL_SET=false
+        # Check for --now flag → --interval 0
+        ARGS=("--loop")
         for arg in "$@"; do
             if [ "$arg" = "--now" ]; then
                 ARGS+=("--interval" "0")
-                INTERVAL_SET=true
             else
                 ARGS+=("$arg")
             fi
         done
-        # First positional arg is the repo → convert to --repo
-        if [ ${#ARGS[@]} -gt 0 ] && [[ "${ARGS[0]}" != -* ]]; then
-            REPO="${ARGS[0]}"
-            ARGS=("--repo" "$REPO" "${ARGS[@]:1}")
-        fi
-        python3 daemon.py "${ARGS[@]}"
+        python3 run.py "${ARGS[@]}"
         ;;
     brainstorm)
         python3 run.py --brainstorm "$@"
@@ -92,11 +85,11 @@ case "$CMD" in
     history)
         python3 run.py --history "${1:-10}" "${@:2}"
         ;;
-    dashboard)
-        python3 dashboard.py "$@"
+    server)
+        python3 server.py "$@"
         ;;
     status)
-        curl -s http://127.0.0.1:8080/health 2>/dev/null || echo '{"error": "dashboard not running"}'
+        curl -s http://127.0.0.1:8080/health 2>/dev/null || echo '{"error": "server not running"}'
         ;;
     dry-run)
         python3 run.py "$@" --dry-run
