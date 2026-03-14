@@ -323,7 +323,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         limits: dict | None = None, force_plan: bool = False,
         max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None,
         notifications: dict | None = None,
-        max_tick_duration: int = 1800):
+        max_tick_duration: int = 1800, hard_timeout: int = 0):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -389,12 +389,14 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info("🌱 Greenfield repo detected — switching to sequential mode")
         max_parallel = 1
 
-    # Time-based issue selection: pick a batch that fits within remaining time.
-    # issues_per_tick=0 means unlimited (bounded only by max_tick_duration).
-    # For backward compat, issues_per_tick>0 still caps the batch size.
+    # Time limits:
+    # - max_tick_duration (soft): don't START new issues after this, but let running ones finish
+    # - hard_timeout: cancel everything and stop the tick entirely
+    _hard_deadline = (start + hard_timeout) if hard_timeout > 0 else float("inf")
+
+    # Estimate initial batch size from soft limit
     _elapsed = time.time() - start
     _remaining = max_tick_duration - _elapsed
-    # Estimate how many issues we can fit based on agent_timeout
     _time_batch = max(1, int(_remaining / max(agent_timeout, 60))) if _remaining > agent_timeout else 1
     _effective_batch = _time_batch * max_parallel
     if issues_per_tick > 0:
@@ -553,6 +555,18 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 futs[f] = i
 
             while futs:
+                # Hard timeout: cancel all pending futures and stop
+                if time.time() >= _hard_deadline:
+                    logger.warning(f"  [hard timeout] {hard_timeout}s elapsed — cancelling {len(futs)} pending agent(s)")
+                    for pending_f in futs:
+                        pending_f.cancel()
+                    for pending_f, pending_issue in list(futs.items()):
+                        _cleanup_issue(pending_issue)
+                        run_outcomes.append({"number": pending_issue["number"], "title": pending_issue["title"],
+                                             "outcome": "failed", "reason": "hard timeout — tick cancelled"})
+                    futs.clear()
+                    break
+
                 completed_iter = as_completed(futs)
                 f = next(completed_iter)
                 issue = futs.pop(f)
@@ -592,11 +606,15 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                         logger.info(f"  [budget] ${_tick_cost:.4f} >= ${budget_usd_per_tick:.2f} — no more submissions this tick")
                     continue
 
-                # Backfill: if we have time remaining, check for new eligible issues
+                # Backfill: check soft limit before submitting new work
+                # (running agents are never cancelled by soft limit — they finish naturally)
                 _tick_elapsed = time.time() - start
+                _past_soft = _tick_elapsed >= max_tick_duration
                 _tick_remaining = max_tick_duration - _tick_elapsed
-                _has_time = _tick_remaining > agent_timeout
+                _has_time = _tick_remaining > agent_timeout and not _past_soft
                 _under_cap = issues_per_tick == 0 or total_submitted < issues_per_tick
+                if _past_soft and futs:
+                    logger.info(f"  [soft limit] {max_tick_duration}s elapsed — no new submissions, waiting for {len(futs)} running agent(s)")
                 if _has_time and _under_cap:
                     try:
                         fresh = gh.list_open_issues(repo)
