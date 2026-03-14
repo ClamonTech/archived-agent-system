@@ -115,7 +115,7 @@ def test_main_loop_processes_repos(tmp_path):
         return 0
 
     with (
-        patch("sys.argv", ["daemon.py", "--config", str(config), "--interval", "1"]),
+        patch("sys.argv", ["daemon.py", "--repo", "owner/repo", "--config", str(config), "--interval", "1"]),
         patch("daemon._run_tick", side_effect=fake_run_tick),
         patch("daemon._self_update"),
         patch("daemon.signal.signal"),
@@ -141,7 +141,7 @@ def test_continuous_stops_when_no_issues(tmp_path):
         return 0
 
     with (
-        patch("sys.argv", ["daemon.py", "--config", str(config), "--interval", "0"]),
+        patch("sys.argv", ["daemon.py", "--repo", "owner/repo", "--config", str(config), "--interval", "0"]),
         patch("daemon._run_tick", side_effect=fake_run_tick),
         patch("daemon._has_open_issues", return_value=False),
         patch("daemon._self_update"),

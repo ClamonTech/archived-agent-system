@@ -120,7 +120,7 @@ def _load_repos(config_path: str, repo_filter: str | None = None) -> list[dict]:
 
 def main():
     parser = argparse.ArgumentParser(description="Agent system daemon")
-    parser.add_argument("--repo", help="Process only this repo (default: all repos in config)")
+    parser.add_argument("--repo", required=True, help="Target repo (owner/repo)")
     parser.add_argument("--interval", type=int, help="Seconds between cycles (default: config or 900, 0 = continuous)")
     parser.add_argument("--config", default="config.yaml", help="Path to config.yaml")
     parser.add_argument("--dry-run", action="store_true", help="Preview mode")
@@ -132,10 +132,7 @@ def main():
 
     repos = _load_repos(config_path, args.repo)
     if not repos:
-        if args.repo:
-            print(f"Repo {args.repo} not found in {args.config}")
-        else:
-            print(f"No repos configured in {args.config}")
+        print(f"Repo {args.repo} not found in {args.config}")
         sys.exit(1)
 
     # Determine interval: CLI flag > per-repo config > 900s default
