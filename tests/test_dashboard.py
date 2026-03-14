@@ -1,10 +1,10 @@
-"""Tests for dashboard.py — pure logic, no HTTP or filesystem."""
+"""Tests for server.py dashboard views — pure logic, no HTTP or filesystem."""
 from __future__ import annotations
 
 import json
 import pytest
 
-from dashboard import (
+from server import (
     circuit_breaker_level,
     health_color,
     activity_by_day,
@@ -156,14 +156,14 @@ def test_last_run_ts_ignores_non_run_finished():
 # ── read_events (filesystem) ──────────────────────────────────────────────────
 
 def test_read_events_missing_file(tmp_path, monkeypatch):
-    import dashboard
-    monkeypatch.setattr(dashboard, "_LOGS", tmp_path)
+    import server
+    monkeypatch.setattr(server, "_LOGS", tmp_path)
     assert read_events("owner/repo") == []
 
 
 def test_read_events_parses_jsonl(tmp_path, monkeypatch):
-    import dashboard
-    monkeypatch.setattr(dashboard, "_LOGS", tmp_path)
+    import server
+    monkeypatch.setattr(server, "_LOGS", tmp_path)
     slug = "owner_repo"
     log_dir = tmp_path / slug
     log_dir.mkdir()
@@ -179,8 +179,8 @@ def test_read_events_parses_jsonl(tmp_path, monkeypatch):
 
 
 def test_read_events_respects_limit(tmp_path, monkeypatch):
-    import dashboard
-    monkeypatch.setattr(dashboard, "_LOGS", tmp_path)
+    import server
+    monkeypatch.setattr(server, "_LOGS", tmp_path)
     slug = "owner_repo"
     log_dir = tmp_path / slug
     log_dir.mkdir()
