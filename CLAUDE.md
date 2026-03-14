@@ -28,7 +28,6 @@
 - `src/health.py` — failure classification, self-healing
 - `src/retrospective.py` — Opus-powered post-run analysis
 - `src/diff_security.py` — two-tier diff scanning, audit trail
-- `src/code_quality.py` — 7 quality checks on agent diffs
 - `src/lint.py` — auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint)
 - `src/brainstorm.py` — interactive PRD brainstorming
 - `src/prd_validation.py` — PRD validation (criteria quality, duplicates, vague rejection)
@@ -41,7 +40,6 @@
 - `skills/` — markdown prompts injected into agent calls
 - `run.py` — single-run entry point + loop mode (--loop) + CLI commands (--init, --validate, --brainstorm)
 - `server.py` — unified dashboard + webhook server
-- `dashboard.py` — dashboard views (imported by server.py)
 
 ## Important patterns
 - Git operations on the shared repo clone must use `repo_git_lock` (from `src/claude.py`)
@@ -54,9 +52,16 @@
 - Time-based soft limit: `max_tick_duration` replaces `issues_per_tick`
 
 ## Documentation
-- When changing the verification pipeline, runner loop, daemon behavior, CLI commands, or config schema: update README.md, ARCHITECTURE.md, and CHEATSHEET.md to match
-- When adding or removing a module: update the Architecture section in this file and ARCHITECTURE.md
+- When changing the verification pipeline, runner loop, CLI commands, or config schema: update README.md, docs/ARCHITECTURE.md, and docs/CHEATSHEET.md to match
+- When adding or removing a module: update the Architecture section in this file and docs/ARCHITECTURE.md
 - Keep the GitHub repo description in sync with major capability changes
+
+## Reference docs (read when relevant to your task)
+- `docs/ARCHITECTURE.md` — full module map, data flow, concurrency model. Read before modifying architecture or adding modules.
+- `docs/SECURITY.md` — threat model, trust boundaries, sandboxing rules. Read before touching security code, diff scanning, or agent permissions.
+- `docs/BAD-PATTERNS.md` — common anti-patterns agents produce and how they're caught. Read when reviewing agent output quality.
+
+Other docs in `docs/` are for human users (setup guides, cheatsheets, troubleshooting) — agents don't need to read them.
 
 ## Security
 - The model is NOT a trusted principal — security relies on external controls, not prompt compliance
@@ -67,4 +72,4 @@
 - Do not add `shell=True` to new subprocess calls unless absolutely necessary
 - Do not delete files outside the worktree or repo directory
 - Do not run commands that modify global system state
-- See SECURITY.md for the full security model
+- See `docs/SECURITY.md` for the full security model
