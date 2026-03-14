@@ -432,9 +432,16 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
     except MergeConflict:
         _log_event(repo, "merge_conflict", {"number": number, "branch": branch,
                                             "retry": _conflict_retries})
-        logger.info(f"  [conflict] #{number}: trying lightweight resolution")
-        resolved = _resolve_conflicts_lightweight(
-            repo, branch, repo_dir, default_branch, model, agent_timeout)
+        # Skip lightweight resolution for large diffs — too complex, go straight to re-solve
+        from src.runner import _get_diff_stat
+        diff_lines = _get_diff_stat(repo_dir, branch, default_branch)
+        if diff_lines > 500:
+            logger.info(f"  [conflict] #{number}: diff too large ({diff_lines} lines), skipping lightweight → re-solve")
+            resolved = False
+        else:
+            logger.info(f"  [conflict] #{number}: trying lightweight resolution ({diff_lines} lines)")
+            resolved = _resolve_conflicts_lightweight(
+                repo, branch, repo_dir, default_branch, model, agent_timeout)
         if resolved:
             _log_event(repo, "conflict_resolved", {"number": number, "method": "lightweight"})
             return _merge_issue(repo, issue, branch, agent_result, repo_dir, model,

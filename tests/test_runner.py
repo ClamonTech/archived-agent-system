@@ -871,6 +871,7 @@ def test_merge_issue_conflict_resolves_string_outcome_returns_none(string_outcom
     with (
         patch("src.solve._merge_branch", side_effect=MergeConflict("conflict")),
         patch("src.solve._resolve_conflicts_lightweight", return_value=False),
+        patch("src.runner._get_diff_stat", return_value=100),
         patch("src.solve._git"),
         patch("src.solve._log_event"),
         patch("src.solve._solve_only", return_value=string_outcome),
