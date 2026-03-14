@@ -1,9 +1,8 @@
-"""Tests for daemon.py graceful shutdown."""
+"""Tests for daemon.py."""
 from __future__ import annotations
 
 import signal
-import textwrap
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import daemon as daemon_mod
 
@@ -38,7 +37,7 @@ def test_check_syntax_detects_syntax_error(tmp_path):
     bad_file.write_text("def foo(\n")
     ok, err = daemon_mod._check_syntax([str(bad_file)])
     assert not ok
-    assert err  # stderr contains the error message
+    assert err
 
 
 def test_check_syntax_accepts_valid_file(tmp_path):
@@ -49,91 +48,107 @@ def test_check_syntax_accepts_valid_file(tmp_path):
     assert err == ""
 
 
-def test_main_loop_reverts_on_syntax_error(tmp_path):
+def test_run_tick_calls_run_py():
+    proc = MagicMock()
+    proc.wait.return_value = None
+    proc.returncode = 0
+    with patch("daemon.subprocess.Popen", return_value=proc) as mock_popen:
+        code = daemon_mod._run_tick("owner/repo", "/tmp/config.yaml")
+    assert code == 0
+    cmd = mock_popen.call_args[0][0]
+    assert "run.py" in cmd[1]
+    assert "owner/repo" in cmd
+
+
+def test_run_tick_passes_config():
+    proc = MagicMock()
+    proc.wait.return_value = None
+    proc.returncode = 0
+    with patch("daemon.subprocess.Popen", return_value=proc) as mock_popen:
+        daemon_mod._run_tick("owner/repo", "/path/to/config.yaml")
+    cmd = mock_popen.call_args[0][0]
+    assert "--config" in cmd
+    assert "/path/to/config.yaml" in cmd
+
+
+def test_run_tick_dry_run():
+    proc = MagicMock()
+    proc.wait.return_value = None
+    proc.returncode = 0
+    with patch("daemon.subprocess.Popen", return_value=proc) as mock_popen:
+        daemon_mod._run_tick("owner/repo", "/tmp/config.yaml", dry_run=True)
+    cmd = mock_popen.call_args[0][0]
+    assert "--dry-run" in cmd
+
+
+def test_load_repos_filters_by_name(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("repos:\n  - repo: a/b\n  - repo: c/d\n")
+    repos = daemon_mod._load_repos(str(config), "a/b")
+    assert len(repos) == 1
+    assert repos[0]["repo"] == "a/b"
+
+
+def test_load_repos_returns_all(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("repos:\n  - repo: a/b\n  - repo: c/d\n")
+    repos = daemon_mod._load_repos(str(config))
+    assert len(repos) == 2
+
+
+def test_load_repos_missing_file():
+    repos = daemon_mod._load_repos("/nonexistent/config.yaml")
+    assert repos == []
+
+
+def test_main_loop_processes_repos(tmp_path):
     daemon_mod._stop_event.clear()
 
-    run_calls = []
+    config = tmp_path / "config.yaml"
+    config.write_text("repos:\n  - repo: owner/repo\n    interval: 900\n")
 
-    def fake_popen(cmd):
-        run_calls.append(cmd)
-        proc = MagicMock()
-        proc.wait.return_value = 0
+    tick_repos = []
+
+    def fake_run_tick(repo, config_path, dry_run=False):
+        tick_repos.append(repo)
         daemon_mod._stop_event.set()
-        return proc
-
-    revert_calls = []
-
-    def fake_subprocess_run(cmd, **kwargs):
-        if cmd[:2] == ["git", "pull"]:
-            return MagicMock(stdout="Updated")
-        if cmd[:3] == ["git", "checkout", "HEAD"]:
-            revert_calls.append(cmd)
-            return MagicMock(returncode=0)
-        return MagicMock(returncode=0, stdout="", stderr="")
+        return 0
 
     with (
-        patch("sys.argv", ["daemon.py", "--interval", "1"]),
-        patch("daemon.subprocess.run", side_effect=fake_subprocess_run),
-        patch("daemon.subprocess.Popen", side_effect=fake_popen),
-        patch("daemon.signal.signal"),
-        patch("daemon._check_syntax", return_value=(False, "SyntaxError: bad syntax")),
-    ):
-        daemon_mod.main()
-
-    assert revert_calls, "expected git checkout revert call"
-    assert revert_calls[0][:3] == ["git", "checkout", "HEAD"]
-    daemon_mod._stop_event.clear()
-
-
-def test_daemon_forwards_agent_timeout(tmp_path):
-    daemon_mod._stop_event.clear()
-
-    captured_cmds = []
-
-    def fake_popen(cmd):
-        captured_cmds.append(cmd)
-        proc = MagicMock()
-        proc.wait.return_value = 0
-        daemon_mod._stop_event.set()
-        return proc
-
-    with (
-        patch("sys.argv", ["daemon.py", "--interval", "1", "--agent-timeout", "900"]),
-        patch("daemon.subprocess.run", return_value=MagicMock(stdout="Already up to date")),
-        patch("daemon.subprocess.Popen", side_effect=fake_popen),
-        patch("daemon.signal.signal"),
-        patch("daemon.check_dependencies"),
-    ):
-        daemon_mod.main()
-
-    assert len(captured_cmds) == 1
-    cmd = captured_cmds[0]
-    assert "--agent-timeout" in cmd
-    assert cmd[cmd.index("--agent-timeout") + 1] == "900"
-    daemon_mod._stop_event.clear()
-
-
-def test_main_loop_exits_on_stop_event(tmp_path):
-    daemon_mod._stop_event.clear()
-
-    run_calls = []
-
-    def fake_popen(cmd):
-        run_calls.append(cmd)
-        proc = MagicMock()
-        proc.wait.return_value = 0
-        # Signal stop after first run
-        daemon_mod._stop_event.set()
-        return proc
-
-    with (
-        patch("sys.argv", ["daemon.py", "--interval", "1"]),
-        patch("daemon.subprocess.run", return_value=MagicMock(stdout="Already up to date")),
-        patch("daemon.subprocess.Popen", side_effect=fake_popen),
+        patch("sys.argv", ["daemon.py", "--config", str(config), "--interval", "1"]),
+        patch("daemon._run_tick", side_effect=fake_run_tick),
+        patch("daemon._self_update"),
         patch("daemon.signal.signal"),
         patch("daemon.check_dependencies"),
     ):
         daemon_mod.main()
 
-    assert len(run_calls) == 1
+    assert tick_repos == ["owner/repo"]
+    daemon_mod._stop_event.clear()
+
+
+def test_continuous_stops_when_no_issues(tmp_path):
+    daemon_mod._stop_event.clear()
+
+    config = tmp_path / "config.yaml"
+    config.write_text("repos:\n  - repo: owner/repo\n")
+
+    tick_count = 0
+
+    def fake_run_tick(repo, config_path, dry_run=False):
+        nonlocal tick_count
+        tick_count += 1
+        return 0
+
+    with (
+        patch("sys.argv", ["daemon.py", "--config", str(config), "--interval", "0"]),
+        patch("daemon._run_tick", side_effect=fake_run_tick),
+        patch("daemon._has_open_issues", return_value=False),
+        patch("daemon._self_update"),
+        patch("daemon.signal.signal"),
+        patch("daemon.check_dependencies"),
+    ):
+        daemon_mod.main()
+
+    assert tick_count == 1
     daemon_mod._stop_event.clear()
