@@ -21,6 +21,7 @@ _STUCK_PATTERNS = [
 _LOG_RUNS_MAX_AGE_DAYS = 7
 _LOG_ISSUE_DIR_MAX_AGE_DAYS = 14
 _EVENTS_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+_AUDIT_MAX_BYTES = 5 * 1024 * 1024   # 5 MB
 
 
 def _read_log_tail(log_path: Path, n: int = 30) -> str:
@@ -169,6 +170,17 @@ def _prune_logs(repo: str):
             if size > _EVENTS_MAX_BYTES:
                 data = events_path.read_bytes()
                 events_path.write_bytes(data[-_EVENTS_MAX_BYTES:])
+        except OSError:
+            pass
+
+    # Prune security audit log
+    audit_path = repo_log_dir / "security_audit.jsonl"
+    if audit_path.exists():
+        try:
+            size = os.stat(audit_path).st_size
+            if size > _AUDIT_MAX_BYTES:
+                data = audit_path.read_bytes()
+                audit_path.write_bytes(data[-_AUDIT_MAX_BYTES:])
         except OSError:
             pass
 
