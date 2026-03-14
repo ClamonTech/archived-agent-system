@@ -709,10 +709,25 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     if not dry_run:
         handled_issues = _post_run_analysis(repo, run_outcomes)
         _check_health(repo, run_outcomes, handled_issues=handled_issues)
-        try:
-            _run_retrospective(repo, run_outcomes)
-        except Exception as e:
-            logger.warning(f"  [retro] retrospective failed: {e}")
+
+        # Retrospective: run on failure OR once per day (whichever comes first)
+        has_failures = any(o.get("outcome") == "failed" for o in run_outcomes)
+        _retro_state_check = _load_run_state(repo)
+        last_retro = _retro_state_check.get("last_retrospective_ts", "")
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        retro_ran_today = last_retro.startswith(today) if last_retro else False
+
+        if has_failures or not retro_ran_today:
+            reason = "failures detected" if has_failures else "daily review"
+            logger.info(f"  [retro] running retrospective ({reason})")
+            try:
+                _run_retrospective(repo, run_outcomes)
+                _retro_state_check["last_retrospective_ts"] = datetime.now(timezone.utc).isoformat()
+                _save_run_state(repo, _retro_state_check)
+            except Exception as e:
+                logger.warning(f"  [retro] retrospective failed: {e}")
+        else:
+            logger.info(f"  [retro] skipped — no failures and already ran today")
 
     solved_count = len([o for o in run_outcomes if o["outcome"] == "solved"])
     failed_count = len([o for o in run_outcomes if o["outcome"] == "failed"])

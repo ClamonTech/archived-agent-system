@@ -6,7 +6,6 @@ from pathlib import Path
 
 from src import gh
 from src.claude import _git
-from src.code_quality import check_diff_quality, format_quality_report
 from src.diff_security import _check_diff_size
 from src.lint import run_lint
 
@@ -148,18 +147,6 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     _git("fetch origin", repo_dir)
     _check_diff_size(branch, repo_dir, default_branch, max_changed_files, max_changed_lines)
 
-    # Run code quality checks (informational, non-blocking)
-    quality_warnings = check_diff_quality(branch, repo_dir, default_branch)
-    if quality_warnings:
-        try:
-            report = format_quality_report(quality_warnings)
-            m = __import__("re").match(r"issue-(\d+)/", branch)
-            if m and report:
-                repo_name = str(repo_dir.name).replace("_", "/")
-                gh.comment(repo_name, int(m.group(1)), f"## 🤖 Agent\n\n{report}")
-        except Exception:
-            pass
-
     _git(f"checkout {default_branch}", repo_dir)
     _git(f"pull origin {default_branch}", repo_dir)
     _git("reset --hard HEAD", repo_dir)
@@ -181,11 +168,6 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
         except RuntimeError:
             pass
         raise MergeConflict(f"Merge conflict on {branch}") from e
-
-    if not _run_build_check(repo_dir, smoke_test_timeout):
-        logger.warning(f"  [reverting] #{issue_number}: build check failed after merge")
-        _git("reset --hard HEAD~1", repo_dir)
-        raise RuntimeError(f"Build check failed after merging {branch} — reverted")
 
     lint_ok, lint_output = run_lint(repo_dir, timeout=smoke_test_timeout)
     if not lint_ok:

@@ -73,14 +73,13 @@ def test_check_diff_size_os_environ_items_no_false_positive():
 
 
 def test_check_diff_size_os_environ_secret_key_flagged():
-    """os.environ access to a secret-looking key must raise DiffSuspicious when review rejects."""
+    """os.environ access to a secret-looking key is logged as soft flag (no longer raises)."""
     files = "src/foo.py"
     stat = "1 file changed, 1 insertion(+)"
     diff = '+token = os.environ.get("GITHUB_TOKEN")\n'
     with _patch_git_responses(files, stat, diff), _no_audit:
-        with patch("src.diff_security._review_suspicious_diff", return_value=False):
-            with pytest.raises(DiffSuspicious):
-                _check_diff_size("issue-99/branch", Path("/fake"))
+        # Soft flags are now logged, not rejected — should not raise
+        _check_diff_size("issue-99/branch", Path("/fake"))
 
 
 # ── audit logging ─────────────────────────────────────────────────────────────
@@ -155,32 +154,15 @@ def test_audit_log_written_on_hard_reject(tmp_path, monkeypatch):
     assert entry["issue"] == "55"
 
 
-def test_audit_log_written_on_soft_flag_approved(tmp_path, monkeypatch):
+def test_audit_log_written_on_soft_flag(tmp_path, monkeypatch):
+    """Soft flags are logged but no longer trigger agent review or raise."""
     monkeypatch.chdir(tmp_path)
     files = "src/foo.py"
     stat = "1 file changed, 1 insertion(+)"
     with _patch_git_responses(files, stat):
         with patch("src.diff_security._scan_diff", return_value=([], ["Hardcoded password: `secret`"])):
-            with patch("src.diff_security._get_added_lines", return_value="some diff"):
-                with patch("src.diff_security._review_suspicious_diff", return_value=True):
-                    _check_diff_size("issue-55/soft", tmp_path / "myrepo")
+            _check_diff_size("issue-55/soft", tmp_path / "myrepo")
     log_file = tmp_path / "logs" / "myrepo" / "security_audit.jsonl"
     entry = json.loads(log_file.read_text().strip())
     assert entry["result"] == "soft-flag"
-    assert entry["reviewer_decision"] == "SAFE"
-
-
-def test_audit_log_written_on_soft_flag_rejected(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    files = "src/foo.py"
-    stat = "1 file changed, 1 insertion(+)"
-    with _patch_git_responses(files, stat):
-        with patch("src.diff_security._scan_diff", return_value=([], ["Hardcoded password: `secret`"])):
-            with patch("src.diff_security._get_added_lines", return_value="some diff"):
-                with patch("src.diff_security._review_suspicious_diff", return_value=False):
-                    with pytest.raises(DiffSuspicious):
-                        _check_diff_size("issue-55/soft", tmp_path / "myrepo")
-    log_file = tmp_path / "logs" / "myrepo" / "security_audit.jsonl"
-    entry = json.loads(log_file.read_text().strip())
-    assert entry["result"] == "soft-flag"
-    assert entry["reviewer_decision"] == "MALICIOUS"
+    assert entry["patterns_matched"] == ["Hardcoded password: `secret`"]

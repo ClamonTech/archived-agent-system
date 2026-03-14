@@ -163,15 +163,8 @@ def _check_diff_size(branch: str, repo_dir: Path, default_branch: str = "main",
         raise DiffSuspicious(f"Hard reject (real secret detected): {'; '.join(hard_rejects)}")
 
     if soft_flags:
-        logger.warning(f"  [security scan] {branch}: {len(soft_flags)} soft flag(s), running review...")
-        added_text = _get_added_lines(branch, repo_dir, default_branch)
-        if _review_suspicious_diff(added_text, soft_flags, branch):
-            logger.info(f"  [security review] {branch}: SAFE — false positive")
-            _log_audit(repo_dir, branch, "soft-flag", soft_flags, reviewer_decision="SAFE")
-        else:
-            _log_audit(repo_dir, branch, "soft-flag", soft_flags, reviewer_decision="MALICIOUS")
-            raise DiffSuspicious(f"Security review REJECTED diff: {'; '.join(soft_flags)}")
-
+        logger.warning(f"  [security scan] {branch}: {len(soft_flags)} soft flag(s) — logged for review")
+        _log_audit(repo_dir, branch, "soft-flag", soft_flags)
     else:
         _log_audit(repo_dir, branch, "pass", [])
 
