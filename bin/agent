@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# agent — CLI wrapper for agent-system
+#
+# Usage:
+#   agent run owner/repo              Run a single tick
+#   agent start owner/repo            Start daemon (periodic)
+#   agent start owner/repo --now      Start daemon (continuous, no delay)
+#   agent brainstorm owner/repo       Interactive project brainstorming
+#   agent init owner/repo             Auto-detect tech stack, generate config
+#   agent validate                    Check config.yaml for errors
+#   agent history [N]                 Show recent run summaries
+#   agent dashboard                   Start web dashboard
+#   agent status                      Show health check (JSON)
+#   agent dry-run owner/repo          Preview what would happen
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)"
+cd "$SCRIPT_DIR"
+
+_usage() {
+    cat <<'EOF'
+🤖 agent — autonomous multi-repo AI agent
+
+Commands:
+  run REPO [flags]          Run a single tick for a repo
+  start REPO [flags]        Start the daemon loop
+  start REPO --now          Continuous mode (no delay between ticks)
+  brainstorm REPO           Interactive project brainstorming → PROJECT.md
+  init REPO                 Auto-detect tech stack, generate config entry
+  validate                  Validate config.yaml
+  history [N]               Show last N run summaries (default: 10)
+  dashboard [--port N]      Start web monitoring dashboard
+  status                    Show health status (JSON)
+  dry-run REPO              Preview what would happen without running agents
+
+Flags (for run/start):
+  --max-parallel N          Max concurrent agents
+  --agent-timeout N         Seconds per agent (default: 600)
+  --max-tick-duration N     Soft time limit per tick (default: 1800)
+  --no-auto-merge           Create PRs instead of merging
+  --config PATH             Path to config.yaml
+
+Examples:
+  agent brainstorm owner/my-app
+  agent start owner/my-app --now
+  agent run owner/my-app --dry-run
+  agent history 5
+EOF
+}
+
+if [ $# -eq 0 ]; then
+    _usage
+    exit 0
+fi
+
+CMD="$1"
+shift
+
+case "$CMD" in
+    run)
+        python3 run.py "$@"
+        ;;
+    start)
+        # Check for --now flag
+        ARGS=()
+        INTERVAL_SET=false
+        for arg in "$@"; do
+            if [ "$arg" = "--now" ]; then
+                ARGS+=("--interval" "0")
+                INTERVAL_SET=true
+            else
+                ARGS+=("$arg")
+            fi
+        done
+        # First positional arg is the repo → convert to --repo
+        if [ ${#ARGS[@]} -gt 0 ] && [[ "${ARGS[0]}" != -* ]]; then
+            REPO="${ARGS[0]}"
+            ARGS=("--repo" "$REPO" "${ARGS[@]:1}")
+        fi
+        python3 daemon.py "${ARGS[@]}"
+        ;;
+    brainstorm)
+        python3 run.py --brainstorm "$@"
+        ;;
+    init)
+        python3 run.py --init "$@"
+        ;;
+    validate)
+        python3 run.py --validate "$@"
+        ;;
+    history)
+        python3 run.py --history "${1:-10}" "${@:2}"
+        ;;
+    dashboard)
+        python3 dashboard.py "$@"
+        ;;
+    status)
+        curl -s http://127.0.0.1:8080/health 2>/dev/null || echo '{"error": "dashboard not running"}'
+        ;;
+    dry-run)
+        python3 run.py "$@" --dry-run
+        ;;
+    help|--help|-h)
+        _usage
+        ;;
+    *)
+        echo "Unknown command: $CMD"
+        echo "Run 'agent help' for usage."
+        exit 1
+        ;;
+esac

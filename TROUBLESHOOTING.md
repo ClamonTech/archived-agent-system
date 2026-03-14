@@ -1,6 +1,6 @@
-# Troubleshooting
+# 🔍 Troubleshooting
 
-## Dependency Issues
+## 🔗 Dependency Issues
 
 ### `git`, `gh`, or `claude` not found
 
@@ -44,7 +44,7 @@ claude --version
 
 ---
 
-## Runtime Issues
+## ⚙️ Runtime Issues
 
 ### "Another run is already in progress"
 
@@ -109,7 +109,7 @@ python run.py owner/repo --force-plan
 
 ---
 
-## Agent Issues
+## 🤖 Agent Issues
 
 ### Agent timeout
 
@@ -172,7 +172,179 @@ Common causes:
 
 ---
 
-## Merge Issues
+## 🔨 Build & Lint Issues
+
+### Build check failures
+
+The verification pipeline runs build commands before merging. Auto-detected build commands:
+
+| Project type | Build command |
+|-------------|---------------|
+| Node.js (package.json) | `npm run build` |
+| Rust (Cargo.toml) | `cargo build` |
+| Swift (Package.swift) | `swift build` |
+| Go (go.mod) | `go build ./...` |
+
+**Common causes:**
+- Missing dependencies — the agent may not have installed them
+- Type errors or compilation failures introduced by the agent
+- Build configuration not compatible with the agent's changes
+
+**Fix:** Check the build output in the agent logs. If the build command is wrong for your project, add custom rules:
+```yaml
+repos:
+  - repo: owner/repo
+    rules: "Build with: make build"
+```
+
+### Lint failures
+
+Auto-detected linters based on project files:
+
+| Linter | Detected from |
+|--------|---------------|
+| `ruff` | pyproject.toml, ruff.toml |
+| `eslint` | package.json (with eslint dep) |
+| `swiftlint` | Package.swift |
+| `clippy` | Cargo.toml |
+| `golangci-lint` | go.mod |
+
+**Common causes:**
+- Agent introduced formatting/style violations
+- Linter config is strict and agent didn't follow all rules
+- Linter not installed in the environment
+
+**Fix:**
+1. Check which linter was detected and its output in logs
+2. If the linter isn't installed, install it in the environment
+3. Add linting instructions to your repo's `CLAUDE.md` or `rules` in config.yaml:
+   ```yaml
+   rules: "Always run ruff check --fix before committing."
+   ```
+
+---
+
+## ✅ Verification Pipeline Issues
+
+### Per-issue verify command failures
+
+Issues with structured `## Verify` sections run custom verification commands (chained with `&&`).
+
+**Example in issue body:**
+```markdown
+## Verify
+```bash
+npm test && npm run lint && npm run build
+```
+```
+
+**Common causes:**
+- Verify commands reference tools not installed in the environment
+- Commands assume a specific working directory
+- Tests are flaky or depend on external services
+
+**Fix:** Ensure verify commands are self-contained and don't depend on external state. Keep them in the issue's `## Verify` section.
+
+### Code quality warnings
+
+The code quality checker (`src/code_quality.py`) runs 7 checks on diffs:
+
+1. Empty except blocks
+2. Debug statements (print, console.log, debugger)
+3. TODO/FIXME comments
+4. Hardcoded URLs (non-localhost)
+5. Magic numbers
+6. Large functions (50+ lines)
+7. Duplicate code blocks
+
+These are **non-blocking warnings** — they don't prevent merges but are logged and may be commented on PRs.
+
+---
+
+## 📝 PRD Validation Issues
+
+### Brainstorm issues rejected
+
+When using `--brainstorm`, generated issues go through PRD validation (`src/prd_validation.py`):
+
+**Criteria quality rejection:**
+- Acceptance criteria are too vague (e.g., "it should work well")
+- Criteria are not testable or measurable
+- **Fix:** Make criteria specific and verifiable. Use concrete values, actions, and expected outcomes.
+
+**Duplicate detection:**
+- Issue is too similar to an existing open issue (similarity threshold)
+- **Fix:** Check existing issues first. Differentiate by being more specific about scope.
+
+**Vague requirement rejection:**
+- Issue description lacks specificity (e.g., "improve the UI")
+- **Fix:** Describe exactly what needs to change, where, and what the result should look like.
+
+---
+
+## 🌱 Greenfield Mode Issues
+
+### Issues running in wrong order
+
+Greenfield mode uses dependency ordering from `depends on #N` / `blocked by #N` in issue bodies.
+
+**Symptoms:**
+- A feature issue runs before its dependency is complete
+- Build failures because foundational code doesn't exist yet
+
+**Fix:**
+1. Ensure issues have explicit dependencies in their body:
+   ```markdown
+   ## Dependencies
+   depends on #1
+   blocked by #2
+   ```
+2. Greenfield mode is auto-detected — if it's not activating, check that the repo has a `PROJECT.md` and few existing files
+
+### Sequential execution too slow
+
+In greenfield mode, issues execute sequentially (max_parallel = 1) to avoid conflicts.
+
+**Fix:** Once the foundational code is in place, greenfield mode should auto-deactivate. If it doesn't, you can force parallel execution:
+```yaml
+repos:
+  - repo: owner/repo
+    max_parallel: 3
+```
+
+---
+
+## 🔔 Notification Issues
+
+### Webhook notifications not sending
+
+Webhook notifications (`src/notifications.py`) support Slack and Discord.
+
+**Check configuration:**
+```yaml
+repos:
+  - repo: owner/repo
+    notifications:
+      webhook_url: "https://hooks.slack.com/services/T.../B.../xxx"
+```
+
+**Common causes:**
+- Missing or malformed `webhook_url` in config.yaml
+- Webhook URL expired or was rotated
+- Network connectivity issues from the agent host
+
+**Test manually:**
+```bash
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"text": "test"}' \
+  "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+```
+
+**For Discord:** Use a Discord webhook URL. The payload format is compatible.
+
+---
+
+## 🔀 Merge Issues
 
 ### Merge conflict
 
@@ -218,7 +390,7 @@ After squash-merging, the system runs the detected test suite. On failure, the m
 
 ---
 
-## Planning Issues
+## 📋 Planning Issues
 
 ### Duplicate issues created
 
@@ -249,7 +421,7 @@ print('Lifetime issues created:', state.get('lifetime_issues_created', 0))
 
 ---
 
-## State Issues
+## 💾 State Issues
 
 ### Corrupt state file
 
@@ -273,7 +445,7 @@ git worktree prune
 
 ---
 
-## Debugging Checklist
+## 🐛 Debugging Checklist
 
 ```bash
 # 1. Check recent events
@@ -301,9 +473,12 @@ python run.py owner/repo --dry-run
 # 8. Force planning even if state hasn't changed
 python run.py owner/repo --force-plan
 
-# 9. Check worktree status
+# 9. Validate configuration
+python run.py --validate
+
+# 10. Check worktree status
 cd repos/owner_repo && git worktree list
 
-# 10. Verify all dependencies
+# 11. Verify all dependencies
 python3 -c "from src.gh import check_dependencies; check_dependencies()"
 ```

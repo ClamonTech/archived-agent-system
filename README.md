@@ -1,4 +1,4 @@
-# Agent System
+# 🤖 Agent System
 
 Autonomous multi-repo AI agent that continuously maintains and builds GitHub projects. Add repos to `config.yaml` with per-repo settings — agents resolve issues, plan follow-ups, and ship code around the clock without human intervention.
 
@@ -6,7 +6,20 @@ Works on **any repo**: auto-detects tech stack, applies your custom rules, and c
 
 Uses [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) with your subscription (no API key) and [GitHub CLI](https://cli.github.com/) for all GitHub interactions.
 
-## How it works
+## 📖 Documentation
+
+| Doc | What it covers |
+|-----|----------------|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Module map, data flow, concurrency model |
+| [GETTING-STARTED.md](GETTING-STARTED.md) | Step-by-step setup guide |
+| [WORKFLOW.md](WORKFLOW.md) | How the solve/plan cycle works |
+| [CHEATSHEET.md](CHEATSHEET.md) | Quick reference for common commands |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common issues and fixes |
+| [BAD-PATTERNS.md](BAD-PATTERNS.md) | Anti-patterns to avoid |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Development guide |
+| [SECURITY.md](SECURITY.md) | Full security model |
+
+## ⚡ How it works
 
 ```
 Daemon loop (every N seconds, per repo)
@@ -16,15 +29,20 @@ Daemon loop (every N seconds, per repo)
   ├─ Auto-detect tech stack (if no CLAUDE.md)
   ├─ Unstick stale issues
   │
-  ├─ Solve phase (parallel)
-  │   ├─ Pick open issues sorted by priority
+  ├─ Solve phase (parallel, dependency-ordered)
+  │   ├─ Pick open issues sorted by priority + dependency graph
   │   ├─ Pre-solve: prompt injection scan on issue content
   │   ├─ Inject: target CLAUDE.md + agent-system rules + per-repo rules
   │   ├─ Agent implements fix in isolated git worktree
   │   ├─ Push branch
   │   └─ Auto-merge or create PR (per config)
-  │       ├─ Two-tier diff security scan (hard reject + soft review)
-  │       ├─ Smoke tests — auto-revert on failure
+  │       ├─ 6-step verification pipeline
+  │       │   ├─ Diff security scan (two-tier)
+  │       │   ├─ Code quality checks (7 checks)
+  │       │   ├─ Build check (npm/cargo/swift/go build)
+  │       │   ├─ Auto-detected lint (ruff/eslint/swiftlint/clippy/golangci-lint)
+  │       │   ├─ Smoke tests — auto-revert on failure
+  │       │   └─ Per-issue verify commands
   │       └─ Close issue
   │
   ├─ Self-heal: create autofix issues from failures
@@ -36,7 +54,7 @@ Daemon loop (every N seconds, per repo)
       └─ Housekeeping-only mode when no PROJECT.md
 ```
 
-## Multi-repo setup
+## 🔧 Multi-repo setup
 
 `config.yaml` defines all your target repos:
 
@@ -44,13 +62,16 @@ Daemon loop (every N seconds, per repo)
 repos:
   - repo: owner/frontend-app
     auto_merge: true
+    max_tick_duration: 1800        # time-based soft limit (seconds)
     rules: "Use pnpm. Run pnpm lint before pushing."
+    notifications:
+      webhook_url: "https://hooks.slack.com/services/XXX"  # Slack/Discord
 
   - repo: owner/api-server
-    auto_merge: false          # PRs for human review
+    auto_merge: false              # PRs for human review
     rules: "Never modify Dockerfile. Always run make test."
 
-  - repo: owner/agent-system   # can maintain itself too
+  - repo: owner/agent-system       # can maintain itself too
     auto_merge: true
 ```
 
@@ -61,7 +82,7 @@ Agents on every repo get:
 - **Per-repo custom rules** from config.yaml
 - **Agent-system skills** (solve-issue, plan-next prompts)
 
-## Self-evolving projects
+## 🌱 Self-evolving projects
 
 For greenfield repos, add a `PROJECT.md` with the overall goal:
 
@@ -79,15 +100,46 @@ Create one seed issue ("Set up project structure"). The system will:
 4. Solve those on the next tick
 5. Repeat until the project goal is complete
 
+**Greenfield mode** is auto-detected when a repo has few files and a PROJECT.md. Issues execute sequentially (not in parallel) to build foundational code before dependent features.
+
 For existing repos without PROJECT.md, agents solve issues and the planner runs in housekeeping-only mode (closing stale issues, no new issue creation).
 
-## Requirements
+## 🧠 Interactive brainstorming
+
+Generate a structured PRD from a conversation:
+
+```bash
+python run.py --brainstorm owner/repo
+```
+
+This starts an interactive session that produces validated GitHub issues with structured stories:
+
+```markdown
+## What
+<description of the feature>
+
+## Acceptance Criteria
+- [ ] Criterion 1
+- [ ] Criterion 2
+
+## Verify
+```bash
+npm test && npm run lint
+```
+
+## Dependencies
+depends on #1, blocked by #3
+```
+
+Issues go through **PRD validation**: criteria quality checks, duplicate detection, and vague requirement rejection — before being created on GitHub.
+
+## 📋 Requirements
 
 - Python 3.9+
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`) — authenticated
 - [GitHub CLI](https://cli.github.com/) (`gh`) — authenticated with repo access
 
-## Quick start
+## 🚀 Quick start
 
 ```bash
 git clone https://github.com/ClamonTech/agent-system.git
@@ -98,27 +150,45 @@ pip install -r requirements.txt
 gh auth login
 claude auth login
 
+# Auto-detect tech stack and generate config
+python run.py --init owner/my-repo
+
+# Validate configuration
+python run.py --validate
+
 # Preview what would happen
-python run.py ClamonTech/my-repo --dry-run
+python run.py owner/my-repo --dry-run
 
 # Run the daemon
-python daemon.py --repo ClamonTech/my-repo
+python daemon.py --repo owner/my-repo
 ```
 
-## Usage
+## 💻 Usage
 
-### Daemon (recommended)
+### CLI commands
+
+| Command | Description |
+|---------|-------------|
+| `python run.py REPO` | Single run |
+| `python run.py REPO --dry-run` | Preview mode |
+| `python run.py --init REPO` | Auto-detect tech stack, generate config |
+| `python run.py --validate` | Check config.yaml for errors |
+| `python run.py --brainstorm REPO` | Interactive PRD brainstorming |
+| `python run.py --history N` | Show recent run summaries |
+| `python daemon.py --repo REPO` | Start daemon loop |
+| `python daemon.py --repo REPO --interval 0` | Continuous mode (no pause) |
+
+### Daemon
 
 ```bash
-python daemon.py [options]
+python daemon.py --repo owner/repo [options]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--repo` | `ClamonTech/agent-system` | Target repository |
-| `--interval` | `900` | Seconds between runs |
+| `--repo` | *(required)* | Target repository |
+| `--interval` | `900` | Seconds between runs (0 = continuous) |
 | `--agents` | `2` | Max parallel agents |
-| `--issues` | `2` | Issues per tick |
 | `--timeout` | `600` | Max seconds per run |
 | `--stale-timeout` | `1.5x timeout` | Seconds before stuck issues reset |
 | `--agent-timeout` | `600` | Max seconds per agent |
@@ -127,66 +197,81 @@ python daemon.py [options]
 ### Single run
 
 ```bash
-python run.py ClamonTech/my-repo [--dry-run] [--max-parallel 3] [--issues-per-tick 2]
+python run.py owner/my-repo [--dry-run] [--max-parallel 3]
 ```
 
-## Configuration
+CLI output includes colored status messages and a run summary table.
+
+## ⚙️ Configuration
 
 `config.yaml` defines target repos and per-repo settings:
 
 ```yaml
 repos:
   - repo: owner/my-app
-    auto_merge: true          # merge to main automatically
-    max_parallel: 3           # concurrent agents
-    max_open_issues: 30       # backlog cap
-    model: sonnet             # Claude model
-    agent_timeout: 600        # base seconds per agent (scaled by complexity)
-    max_agent_timeout: 1200   # ceiling for complexity-scaled timeout
-    stale_timeout: 900        # stuck issue reset threshold
-    issues_per_tick: 2        # max issues per run
-    max_issues_created: 0     # lifetime cap on planner issues (0 = unlimited)
-    rules: "Use pnpm. Run pnpm lint before pushing."  # per-repo custom rules
-    limits:                   # optional hard limits
-      max_changed_files: 20   # reject diffs touching too many files
-      max_changed_lines: 2000 # reject oversized diffs
+    auto_merge: true              # merge to main automatically
+    max_parallel: 3               # concurrent agents
+    max_open_issues: 30           # backlog cap
+    model: sonnet                 # Claude model
+    agent_timeout: 600            # base seconds per agent (scaled by complexity)
+    max_agent_timeout: 1200       # ceiling for complexity-scaled timeout
+    stale_timeout: 900            # stuck issue reset threshold
+    max_tick_duration: 1800       # time-based soft limit (replaces issues_per_tick)
+    max_issues_created: 0         # lifetime cap on planner issues (0 = unlimited)
+    rules: "Use pnpm. Run pnpm lint before pushing."
+    limits:
+      max_changed_files: 20       # reject diffs touching too many files
+      max_changed_lines: 2000     # reject oversized diffs
+    notifications:
+      webhook_url: "https://hooks.slack.com/services/XXX"  # Slack/Discord compatible
 
   - repo: owner/production
-    auto_merge: false         # create PRs for human review
+    auto_merge: false             # create PRs for human review
     max_parallel: 2
     max_open_issues: 10
     rules: "Never modify Dockerfile or CI config."
 ```
 
-## Architecture
+## 🏗️ Architecture
 
 ```
 agent-system/
-├── daemon.py           # Loop runner (self-updating)
-├── run.py              # Single-run entry point + error backoff
-├── webhook.py          # GitHub webhook trigger (real-time complement to daemon)
-├── dashboard.py        # Web monitoring dashboard (read-only)
-├── config.yaml         # Repo targets and settings
+├── daemon.py              # Loop runner (config-driven, --repo required)
+├── run.py                 # Single-run entry point + CLI commands
+├── webhook.py             # GitHub webhook trigger
+├── dashboard.py           # Web monitoring dashboard + /health JSON endpoint
+├── config.yaml            # Repo targets and settings
+├── Dockerfile             # Docker deployment
 ├── src/
-│   ├── runner.py       # Core loop: solve → merge → health → plan
-│   ├── claude.py       # Claude CLI wrapper, worktree management, _git()
-│   ├── agents.py       # Agent definitions (solve_issue, plan_next)
-│   ├── gh.py           # GitHub CLI wrapper with retry logic
-│   ├── solve.py        # Issue solve phase, complexity-based timeout
-│   ├── merge.py        # Merge operations, smoke tests, PR creation
-│   ├── planner.py      # Planning and issue creation, hash-based skip
-│   ├── health.py       # Health checks, failure classification, self-healing
-│   ├── retrospective.py # Post-run Opus analysis and param tuning
-│   ├── diff_security.py # Two-tier diff scanning with audit log
-│   ├── prompts.py      # Prompt building, lessons.md, stack detection
-│   ├── logging_utils.py # Event logging, run summaries, log pruning
-│   └── state.py        # Typed state persistence with atomic writes
+│   ├── runner.py          # Core loop: solve → verify → merge → health → plan
+│   ├── claude.py          # Claude CLI wrapper, worktree management
+│   ├── agents.py          # Agent definitions (solve_issue, plan_next)
+│   ├── gh.py              # GitHub CLI wrapper with retry logic
+│   ├── solve.py           # Issue solve phase, complexity-based timeout
+│   ├── merge.py           # Merge operations, smoke tests, PR creation
+│   ├── planner.py         # Planning and issue creation, hash-based skip
+│   ├── health.py          # Health checks, failure classification, self-healing
+│   ├── retrospective.py   # Post-run Opus analysis and param tuning
+│   ├── diff_security.py   # Two-tier diff scanning with audit log
+│   ├── code_quality.py    # 7 quality checks on agent diffs
+│   ├── lint.py            # Auto-detected linting (ruff/eslint/swiftlint/clippy/golangci-lint)
+│   ├── brainstorm.py      # Interactive PRD brainstorming
+│   ├── prd_validation.py  # PRD validation (criteria quality, duplicates, vague rejection)
+│   ├── notifications.py   # Webhook notifications (Slack/Discord)
+│   ├── cli_output.py      # Colored CLI output and run summary tables
+│   ├── init_repo.py       # --init: auto-detect tech stack, generate config
+│   ├── prompts.py         # Prompt building, lessons.md, stack detection
+│   ├── logging_utils.py   # Event logging, run summaries, log pruning
+│   └── state.py           # Typed state persistence with atomic writes
 ├── skills/
-│   ├── solve-issue.md  # Implementation prompt
-│   └── plan-next.md    # Planning prompt
-├── tests/              # Test suite (pytest)
-└── logs/               # Run summaries, per-issue logs, events, audit trail
+│   ├── solve-issue.md     # Implementation prompt
+│   ├── plan-next.md       # Planning prompt
+│   └── retrospective.md   # Self-analysis prompt
+├── tests/                 # Test suite — 452+ tests (pytest)
+└── logs/                  # Run summaries, per-issue logs, events, audit trail
 ```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module map and data flow diagrams.
 
 ### Key design decisions
 
@@ -195,82 +280,43 @@ agent-system/
 - **Sequential merges** — agents solve in parallel, but merges happen one at a time in the main thread
 - **Fail closed** — security scans reject by default; agent review is a second opinion, not a trust boundary
 - **Atomic state writes** — state files are written via temp + `os.replace()` to prevent corruption on crash
+- **Dependency ordering** — issues with `depends on #N` / `blocked by #N` are solved after their dependencies
 
-## Self-healing
+## ✅ 6-Step Verification Pipeline
 
-After each tick, a post-run analysis pipeline classifies every failure and creates corrective actions:
+Every agent solution goes through a full verification pipeline before merging:
 
-**Failure classification** (`src/health.py`):
-- `timeout` — agent exceeded time limit; 2+ occurrences auto-abandons the issue
-- `quota` — API rate limit hit; defers to next tick
-- `merge_conflict` — resolved by re-solving from latest main (up to 3 attempts)
-- `security_reject` — diff blocked by security scan; creates a `needs-review` issue
-- `test_failure` — smoke tests failed post-merge; auto-reverts and creates autofix issue
-- `stuck_loop` — agent output showed no progress (detected via log pattern matching)
-- `unknown` — novel failure; escalated to deep analysis
+1. **Diff security** — two-tier scan (hard reject secrets, soft flag suspicious patterns)
+2. **Code quality** — 7 checks on diffs (empty excepts, debug statements, TODOs, hardcoded URLs, magic numbers, large functions, duplicate blocks)
+3. **Build check** — auto-detected: `npm build`, `cargo build`, `swift build`, `go build`
+4. **Lint** — auto-detected: `ruff`, `eslint`, `swiftlint`, `clippy`, `golangci-lint`
+5. **Smoke tests** — auto-detected test runner, auto-revert on failure
+6. **Per-issue verify** — multi-step commands from issue body (chained with `&&`)
 
-**Infrastructure failure detection**: When 3+ consecutive unknown failures occur, an Opus model performs deep analysis of recent logs to identify systemic issues and creates a high-priority autofix issue.
+## 🔔 Notifications
 
-**Post-run retrospective** (`src/retrospective.py`): After each tick, Opus reviews outcomes, events, and run summaries to suggest corrective actions — including tuning parameters (timeout multiplier, parallel agents), decomposing complex issues, or flagging work for human review. Tuning overrides persist in run state for the next tick.
+Configure webhook notifications (Slack/Discord compatible) per repo:
 
-## Cross-issue learning
-
-`src/prompts.py` maintains a `LESSONS.md` file per repo (capped at 5KB) recording outcomes from past issues:
-
-```
-## Issue #42: Add authentication (solved)
-Used JWT tokens in Authorization header. Tests required pytest-asyncio.
-
-## Issue #43: Fix login redirect (failed)
-Timed out — the OAuth flow has many edge cases; break into smaller issues.
+```yaml
+repos:
+  - repo: owner/my-app
+    notifications:
+      webhook_url: "https://hooks.slack.com/services/T.../B.../xxx"
 ```
 
-Each new agent prompt includes the recent lessons, so the system learns from both successes and failures without human intervention.
+## 🩺 Self-healing
 
-## Planning optimization
+See [ARCHITECTURE.md](ARCHITECTURE.md#health--self-healing) for details on failure classification, infrastructure failure detection, and post-run retrospectives.
 
-The planner (`src/planner.py`) hashes the current state — open issue numbers, file tree, and `PROJECT.md` content — before running. If nothing has changed since the last plan, the planning phase is skipped entirely, saving tokens and avoiding duplicate issue creation.
+## 📚 Cross-issue learning
 
-## Dynamic timeout
+`src/prompts.py` maintains a `LESSONS.md` file per repo (capped at 5KB) recording outcomes from past issues. Each new agent prompt includes recent lessons, so the system learns from both successes and failures.
 
-Agent timeout scales with estimated issue complexity (`src/solve.py`):
+## 🔒 Security
 
-| Signal | Multiplier bonus |
-|--------|-----------------|
-| Issue body > 2000 chars | +0.3× |
-| Keywords: refactor, split, migrate | +0.3× |
-| Retry attempt (≥1) | +0.2× |
-| 5+ file references in body | +0.2× |
+See [SECURITY.md](SECURITY.md) for the full security model — input validation, diff scanning, agent sandboxing, and trust model.
 
-Effective timeout = `min(base_timeout × complexity, max_agent_timeout)`. Set `max_agent_timeout` in config to cap the ceiling.
-
-## Token efficiency
-
-- **Prompt deduplication** — lessons and context are deduplicated before injection
-- **Smart truncation** — log tails and lessons are capped (5KB) and oldest entries are dropped first when limits are reached
-- **Planning skip** — hash-based change detection avoids re-running the planner when nothing has changed
-- **Selective context** — stack detection only injects tech context when no `CLAUDE.md` exists in the target repo
-
-## Security
-
-See [SECURITY.md](SECURITY.md) for the full security model.
-
-**Input validation:**
-- Issue content is scanned for prompt injection patterns before agent execution
-- Branch names are validated against `^[a-zA-Z0-9._/\-]+$`
-- Issue titles use `shlex.quote()` in shell commands; bodies go through `--body-file -` (stdin)
-
-**Diff security (two-tier):**
-- **Hard reject** — real secrets (AWS keys, private keys, API tokens) are blocked unconditionally
-- **Soft flag** — suspicious patterns (env var access, network calls) trigger an agent review; rejected if confirmed
-
-**Agent sandboxing:**
-- Agents run with a restricted tool allowlist (no `python -c`, no `gh`, no arbitrary bash)
-- Sensitive environment variables are stripped from agent subprocesses
-- `GLOBAL_RULES` in the system prompt enforce filesystem and network boundaries
-- Agents cannot read outside the worktree, access secrets, or make network requests
-
-## Issue labels
+## 🏷️ Issue labels
 
 | Label | Meaning |
 |-------|---------|
@@ -283,24 +329,14 @@ See [SECURITY.md](SECURITY.md) for the full security model.
 | `agent-created` | Created by the planner (not human) |
 | `priority:high/medium/low` | Planner-assigned priority |
 
-## Guardrails
+## 🛡️ Guardrails
 
-- **Circuit breaker** — if >50% of issues failed/reverted in the last 3 ticks, the solve phase pauses (planning still runs to close issues)
-- **Completion detection** — if the planner returns no new issues for 3 consecutive ticks with no work done, the project is marked complete and only housekeeping runs
-- **Scope budget** — `max_issues_created` caps the total lifetime issues the planner can create per repo (0 = unlimited)
-- **Squash merges** — each issue produces one clean commit on main, keeping git history readable
+- **Circuit breaker** — if >50% of issues failed/reverted in the last 3 ticks, the solve phase pauses
+- **Completion detection** — if the planner returns no new issues for 3 consecutive ticks, the project is marked complete
+- **Scope budget** — `max_issues_created` caps lifetime planner issues per repo
+- **Squash merges** — each issue produces one clean commit on main
 
-## Resilience
-
-- **Error backoff** — consecutive failure tracking; throttles after 5 failures (every other tick), 10 failures (1 in 4)
-- **Self-healing** — creates actionable `autofix` issues from failures so agents fix their own problems
-- **Smoke tests** — auto-detects test runner (`pytest`, `npm test`, `make test`, `cargo test`, `go test`), reverts merge on failure
-- **Merge conflict retry** — re-solves from latest main (up to 3 attempts)
-- **Stale issue detection** — resets stuck `in-progress` issues after timeout
-- **Orphaned worktree cleanup** — removes temp worktrees left by crashed processes
-- **Daemon self-update** — pulls latest code before each tick
-
-## Deployment
+## 🚢 Deployment
 
 ```bash
 # Quick: clone and run
@@ -310,13 +346,17 @@ cd agent-system && pip install -r requirements.txt
 # Ubuntu server: full setup (installs git, gh, claude, cron)
 ./deploy.sh
 
+# Docker
+docker build -t agent-system .
+docker run -v ~/.config:/root/.config agent-system --repo owner/repo
+
 # Then authenticate
 gh auth login
 claude auth login
 ```
 
-Runs on any machine with Python 3.9+. No Docker, no database, no framework.
+The dashboard exposes a `/health` JSON endpoint for monitoring.
 
-## License
+## 📄 License
 
 [MIT](LICENSE)

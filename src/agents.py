@@ -29,7 +29,8 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
                 model: str = "sonnet", timeout: int = 600,
                 log_path: Path | None = None,
                 repo_dir: Path | None = None,
-                usage_out: dict | None = None) -> str:
+                usage_out: dict | None = None,
+                stream: bool = False) -> str:
     """Single agent: implement, test, push branch in the TARGET repo."""
     if create_pr:
         issue_context += "\n\nCREATE_PR: Yes — create a pull request targeting main."
@@ -45,6 +46,7 @@ def solve_issue(issue_context: str, repo: str, create_pr: bool = False,
             log_path=log_path,
             structured=True,
             usage_out=usage_out,
+            stream=stream,
         )
     except RuntimeError as e:
         msg = str(e).lower()

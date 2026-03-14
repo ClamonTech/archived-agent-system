@@ -106,6 +106,8 @@ def _detect_repo_context(repo_dir: Path) -> str:
         (".mocharc.yml", "Mocha"), (".mocharc.json", "Mocha"),
         ("karma.conf.js", "Karma"),
         ("Package.swift", "XCTest"),
+        ("playwright.config.ts", "Playwright"),
+        ("playwright.config.js", "Playwright"),
     ]
     test_fw = None
     for filename, name in test_frameworks:

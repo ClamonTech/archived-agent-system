@@ -32,6 +32,8 @@ _TEST_FRAMEWORKS = [
     ("vitest.config.ts", "Vitest"), ("vitest.config.js", "Vitest"),
     (".mocharc.yml", "Mocha"), (".mocharc.json", "Mocha"),
     ("karma.conf.js", "Karma"),
+    ("playwright.config.ts", "Playwright"),
+    ("playwright.config.js", "Playwright"),
 ]
 
 _WEB_FRAMEWORKS = [

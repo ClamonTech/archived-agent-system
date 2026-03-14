@@ -6,10 +6,10 @@ from src.prd_validation import (
 )
 
 _GOOD_BODY = (
-    "## What\nImplement JWT-based authentication.\n\n"
+    "## What\nImplement JWT-based authentication with bcrypt password hashing.\n\n"
     "## Acceptance Criteria\n"
-    "- [ ] POST /auth/login returns a JWT token\n"
-    "- [ ] Protected routes reject invalid tokens\n\n"
+    "- [ ] POST /auth/login returns a JWT token with status 200\n"
+    "- [ ] Protected routes reject invalid tokens with status 401\n\n"
     "## Verify\n`pytest tests/test_auth.py -q`\n\n"
     "## Dependencies\nNone"
 )
@@ -108,6 +108,63 @@ class TestCriteriaQuality:
             "- [ ] Invalid credentials return 401 error\n"
         )
         problems = _check_criteria_quality(body)
+        assert problems == []
+
+
+class TestVerifyExecutability:
+    def test_executable_command(self):
+        from src.prd_validation import _check_verify_executability
+        body = "## Verify\n`pytest tests/test_api.py -q`"
+        assert _check_verify_executability(body) == []
+
+    def test_prose_command(self):
+        from src.prd_validation import _check_verify_executability
+        body = "## Verify\n`Check that the login page renders correctly`"
+        problems = _check_verify_executability(body)
+        assert any("not be executable" in p for p in problems)
+
+    def test_npm_command(self):
+        from src.prd_validation import _check_verify_executability
+        body = "## Verify\n`npm test`"
+        assert _check_verify_executability(body) == []
+
+    def test_playwright_command(self):
+        from src.prd_validation import _check_verify_executability
+        body = "## Verify\n`npx playwright test tests/e2e/login.spec.ts`"
+        assert _check_verify_executability(body) == []
+
+
+class TestDomainPatterns:
+    def test_auth_story_without_security(self):
+        from src.prd_validation import _check_domain_patterns
+        problems = _check_domain_patterns(
+            "Add user login endpoint",
+            "## What\nAdd login.\n\n## Acceptance Criteria\n- [ ] Users can log in"
+        )
+        assert any("security" in p for p in problems)
+
+    def test_auth_story_with_security(self):
+        from src.prd_validation import _check_domain_patterns
+        problems = _check_domain_patterns(
+            "Add user login page",
+            "## What\nAdd login with bcrypt hashing and input validation"
+        )
+        assert problems == []
+
+    def test_api_story_without_response(self):
+        from src.prd_validation import _check_domain_patterns
+        problems = _check_domain_patterns(
+            "Add REST API endpoint",
+            "## What\nAdd an endpoint"
+        )
+        assert any("request/response" in p for p in problems)
+
+    def test_non_domain_story(self):
+        from src.prd_validation import _check_domain_patterns
+        problems = _check_domain_patterns(
+            "Set up project structure",
+            "## What\nInitialize the project with the right folder structure"
+        )
         assert problems == []
 
 

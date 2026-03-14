@@ -94,6 +94,7 @@ def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
         ("cargo test", ["Cargo.toml"]),
         ("go test ./...", ["go.mod"]),
         ("swift test", ["Package.swift"]),
+        ("npx playwright test --reporter=list", ["playwright.config.ts", "playwright.config.js"]),
     ]
     ran_any = False
     for cmd, check_files in runners:

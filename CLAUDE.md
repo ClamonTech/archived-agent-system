@@ -12,25 +12,45 @@
 - Branch naming: `issue-{number}/{short-description}`
 
 ## Testing
-- Tests live in `tests/`
+- Tests live in `tests/` — 452+ tests
 - Run with `python3 -m pytest --ignore=repos --tb=short -q`
 - All existing tests must pass before pushing
 - If you add new functionality, add a test for it
 
 ## Architecture
+- `src/runner.py` — main loop: solve → verify → merge → health check → plan
 - `src/claude.py` — CLI wrapper + worktree management. `repo_git_lock` serializes all git ops on shared clone
-- `src/runner.py` — main loop: solve → merge → health check → plan
 - `src/agents.py` — agent definitions (solve_issue, plan_next)
-- `src/gh.py` — GitHub CLI wrapper
+- `src/gh.py` — GitHub CLI wrapper with retry + backoff
+- `src/solve.py` — issue solving pipeline, complexity estimation
+- `src/merge.py` — merge operations, smoke tests, PR creation
+- `src/planner.py` — planning, issue lifecycle, hash-based skip
+- `src/health.py` — failure classification, self-healing
+- `src/retrospective.py` — Opus-powered post-run analysis
+- `src/diff_security.py` — two-tier diff scanning, audit trail
+- `src/code_quality.py` — 7 quality checks on agent diffs
+- `src/lint.py` — auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint)
+- `src/brainstorm.py` — interactive PRD brainstorming
+- `src/prd_validation.py` — PRD validation (criteria quality, duplicates, vague rejection)
+- `src/notifications.py` — webhook notifications (Slack/Discord)
+- `src/cli_output.py` — colored CLI output, run summary tables
+- `src/init_repo.py` — auto-detect tech stack, generate config
+- `src/prompts.py` — prompt building, lessons.md, stack detection
+- `src/logging_utils.py` — event logging, summaries, pruning
+- `src/state.py` — typed state persistence, circuit breaker, atomic writes
 - `skills/` — markdown prompts injected into agent calls
-- `daemon.py` — loop runner, pulls latest code before each run
-- `run.py` — single-run entry point with error backoff
+- `daemon.py` — config-driven loop runner, pulls latest code before each run
+- `run.py` — single-run entry point with CLI commands (--init, --validate, --brainstorm)
 
 ## Important patterns
 - Git operations on the shared repo clone must use `repo_git_lock` (from `src/claude.py`)
 - Agents work in isolated worktrees — never modify the shared clone directly
 - Merges happen sequentially in the main thread
 - `ALL_STATUS_LABELS` gates which issues get picked up — don't remove labels from it without understanding the flow
+- 6-step verification pipeline: diff security → code quality → build check → lint → smoke tests → per-issue verify
+- Dependency ordering: issues with `depends on #N` / `blocked by #N` are solved in order
+- Greenfield mode: auto-detected, runs issues sequentially
+- Time-based soft limit: `max_tick_duration` replaces `issues_per_tick`
 
 ## Security
 - The model is NOT a trusted principal — security relies on external controls, not prompt compliance

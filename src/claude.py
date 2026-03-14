@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -310,6 +311,35 @@ def _parse_usage(envelope: dict) -> dict:
     return usage
 
 
+def _stream_output(proc: subprocess.Popen, log_path: Path | None) -> str:
+    """Read agent stdout line by line, print tool activity, capture full output."""
+    lines = []
+    _TOOL_PATTERN = re.compile(r'(Read|Edit|Write|Glob|Grep|Bash)\s*[({]')
+    try:
+        for line in proc.stdout:
+            lines.append(line)
+            # Show tool usage in real-time
+            stripped = line.strip()
+            if stripped:
+                m = _TOOL_PATTERN.search(stripped)
+                if m:
+                    tool = m.group(1)
+                    # Extract a short context (file path or command)
+                    context = stripped[m.end():].strip()[:60]
+                    print(f"    \033[2m⚙ {tool} {context}\033[0m", flush=True)
+    except Exception:
+        pass
+
+    output = "".join(lines)
+    if log_path is not None:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(output)
+        except Exception:
+            pass
+    return output
+
+
 def agent(
     prompt: str, skill: str = "", system_prompt: str = "",
     allowed_tools: list[str] | None = None,
@@ -318,7 +348,7 @@ def agent(
     max_budget_usd: float | None = None, model: str | None = None,
     repo: str | None = None, repo_dir: Path | None = None,
     log_path: Path | None = None, structured: bool = False,
-    usage_out: dict | None = None,
+    usage_out: dict | None = None, stream: bool = False,
 ) -> str:
     """
     Agentic mode — can read/edit files, run commands, create PRs.
@@ -359,12 +389,45 @@ def agent(
         effective_cwd = worktree_path
 
     stdout_captured = ""
+    returncode = -1
+    stderr_captured = ""
     try:
-        result = subprocess.run(
-            cmd, input=full_prompt, capture_output=True, text=True,
-            timeout=timeout, cwd=effective_cwd, env=_base_env(),
-        )
-        stdout_captured = result.stdout
+        if stream and not structured:
+            # Streaming mode: Popen with line-by-line output
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True,
+                cwd=effective_cwd, env=_base_env(),
+            )
+            if full_prompt:
+                proc.stdin.write(full_prompt)
+                proc.stdin.close()
+            import threading
+            stderr_lines: list[str] = []
+            def _read_stderr():
+                for line in proc.stderr:
+                    stderr_lines.append(line)
+            t = threading.Thread(target=_read_stderr, daemon=True)
+            t.start()
+            stdout_captured = _stream_output(proc, log_path)
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise RuntimeError(f"Claude agent timed out after {timeout}s.") from None
+            t.join(timeout=5)
+            returncode = proc.returncode
+            stderr_captured = "".join(stderr_lines)
+        else:
+            # Standard mode: capture everything
+            result = subprocess.run(
+                cmd, input=full_prompt, capture_output=True, text=True,
+                timeout=timeout, cwd=effective_cwd, env=_base_env(),
+            )
+            stdout_captured = result.stdout
+            returncode = result.returncode
+            stderr_captured = result.stderr
     except FileNotFoundError:
         raise RuntimeError("Claude CLI not found.") from None
     except subprocess.TimeoutExpired:
@@ -372,21 +435,21 @@ def agent(
     finally:
         if worktree_path and repo_dir:
             cleanup_worktree(repo_dir, worktree_path)
-        if log_path is not None:
+        if log_path is not None and not stream:
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 log_path.write_text(stdout_captured)
             except Exception:
                 pass
 
-    if result.returncode != 0:
-        raise RuntimeError(f"Claude agent failed (exit {result.returncode}): {result.stderr.strip()}")
+    if returncode != 0:
+        raise RuntimeError(f"Claude agent failed (exit {returncode}): {stderr_captured.strip()}")
     if structured:
         try:
-            envelope = json.loads(result.stdout)
+            envelope = json.loads(stdout_captured)
             if usage_out is not None:
                 usage_out.update(_parse_usage(envelope))
             return envelope["result"]
         except (json.JSONDecodeError, KeyError) as exc:
-            raise RuntimeError(f"Claude agent returned unexpected JSON envelope: {exc}\nOutput: {result.stdout[:300]}") from exc
-    return result.stdout.strip()
+            raise RuntimeError(f"Claude agent returned unexpected JSON envelope: {exc}\nOutput: {stdout_captured[:300]}") from exc
+    return stdout_captured.strip()
