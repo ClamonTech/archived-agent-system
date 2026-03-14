@@ -1,42 +1,42 @@
 # Agent System
 
-Autonomous multi-repo AI agent that continuously maintains and builds GitHub projects. Point it at any number of repositories — it resolves issues, plans follow-ups, and ships code around the clock without human intervention.
+Autonomous multi-repo AI agent that continuously maintains and builds GitHub projects.
 
 ## Goal
 
-A fleet of AI agents that keep your repos moving:
-1. Add repos to `config.yaml` with per-repo settings and rules
-2. Agents solve open issues, merge or create PRs, plan next steps
-3. Works on any repo — auto-detects tech stack when no CLAUDE.md exists
-4. Runs continuously: go to sleep, wake up to progress across all your projects
-
-For greenfield projects, add a `PROJECT.md` with the goal and a seed issue — the system will chain issues until the project is complete.
+Point it at any repo — it resolves issues, plans follow-ups, and ships code autonomously. For greenfield projects, brainstorm a PROJECT.md and the system chains issues until the project is complete.
 
 ## Core Features
 
-- [x] Multi-repo: manage many repos from one config, each with its own settings
-- [x] Per-repo rules: custom instructions (e.g. "never modify Dockerfile", "run make lint")
-- [x] Auto-detect tech stack: language, package manager, test framework, web framework
-- [x] Agent-system guardrails: CLAUDE.md rules and skills apply to all repos, not just self
-- [x] Single agent per issue (implement, test, push)
-- [x] Auto-merge with smoke tests and auto-revert on failure
-- [x] PR-only mode for repos needing human review
-- [x] Git worktree isolation for parallel agents
-- [x] Daemon loop with self-update
-- [x] Planner: close outdated issues, create follow-ups from PROJECT.md
-- [x] Housekeeping-only planning for repos without PROJECT.md
-- [x] Two-tier diff security (hard reject secrets, soft flag + review)
-- [x] Prompt injection detection in issue content
-- [x] Error backoff and self-healing (autofix issues)
-- [x] Stale issue detection and orphaned worktree cleanup
-- [x] Circuit breaker (pause on cascading failures)
-- [x] Completion detection (stop when project is idle)
-- [x] Scope budget (lifetime cap on planner-created issues)
-- [x] Squash merges (clean git history)
+- [x] Multi-repo management via config.yaml
+- [x] Per-repo rules, model selection, and custom settings
+- [x] Auto-detect tech stack (language, package manager, test/web framework)
+- [x] Interactive brainstorming → structured PROJECT.md
+- [x] Structured stories with acceptance criteria, verify commands, dependencies
+- [x] PRD validation (criteria quality, duplicates, domain-specific checks)
+- [x] Greenfield mode (sequential execution, auto-detected)
+- [x] Dependency-aware issue ordering
+- [x] Parallel agents with worktree isolation
+- [x] Auto-merge with squash commits, or PR-only mode
+- [x] Verification pipeline: diff security → lint → smoke tests → per-issue verify
+- [x] Auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint)
+- [x] Auto-detected smoke tests (pytest, npm, cargo, go, swift, playwright)
+- [x] Auto-revert on any verification failure
+- [x] Prompt injection detection
+- [x] Two-tier diff security (hard reject secrets, soft flag for review)
+- [x] Self-healing: autofix issues, post-abandon analysis
+- [x] Retrospective: Opus-powered analysis (on failure + daily)
+- [x] Cross-issue learning via LESSONS.md
+- [x] Circuit breaker, completion detection, error backoff
+- [x] Time-based soft limit (max_tick_duration)
+- [x] Webhook notifications (Slack/Discord)
+- [x] Dashboard + /health endpoint
+- [x] GitHub webhook integration
+- [x] Docker deployment
+- [x] CLI wrapper (bin/agent)
 
 ## Tech
 
 - Python 3.9+ (stdlib + pyyaml)
-- Claude Code CLI with subscription auth
+- Claude Code CLI (subscription auth)
 - GitHub CLI for all GitHub interactions
-- No Docker, no database, no framework

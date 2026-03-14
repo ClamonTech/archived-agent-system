@@ -47,43 +47,6 @@ def _run_verify_command(repo_dir: Path, verify_command: str, timeout: int = 60) 
     return True, ""
 
 
-def _run_build_check(repo_dir: Path, timeout: int = 120) -> bool:
-    """Run build command if detectable. Returns True if build passed (or no build system found)."""
-    builders = [
-        ("npm run build", ["package.json"]),
-        ("cargo build", ["Cargo.toml"]),
-        ("swift build", ["Package.swift"]),
-        ("go build ./...", ["go.mod"]),
-    ]
-    for cmd, check_files in builders:
-        if any((repo_dir / f).exists() for f in check_files):
-            # For npm, check if "build" script exists in package.json
-            if cmd.startswith("npm run build"):
-                try:
-                    import json
-                    pkg = json.loads((repo_dir / "package.json").read_text())
-                    if "build" not in pkg.get("scripts", {}):
-                        continue
-                except Exception:
-                    continue
-
-            logger.info(f"  [build check] running: {cmd}")
-            try:
-                result = subprocess.run(
-                    cmd, shell=True, cwd=str(repo_dir),
-                    capture_output=True, text=True, timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
-                logger.error(f"  [build check TIMEOUT] {cmd} exceeded {timeout}s")
-                return False
-            if result.returncode != 0:
-                logger.error(f"  [build check FAILED] {result.stdout[-500:]}\n{result.stderr[-500:]}")
-                return False
-            logger.info(f"  [build check passed]")
-            return True
-    return True
-
-
 def _run_smoke_tests(repo_dir: Path, smoke_test_timeout: int = 120) -> bool:
     """Run tests on main after merge. Returns True if passed (or no tests exist)."""
     runners = [
