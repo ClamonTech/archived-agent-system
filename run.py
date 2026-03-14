@@ -51,7 +51,6 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "budget_usd_per_tick": float,
     "notifications": dict,
     "max_tick_duration": int,
-    "hard_timeout": int,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -232,8 +231,7 @@ def main():
     parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
     parser.add_argument("--brainstorm", metavar="REPO", help="Interactive brainstorming to generate PROJECT.md")
-    parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this (default: 1800s)")
-    parser.add_argument("--hard-timeout", type=int, help="Hard time limit per tick — cancel everything after this (default: 0 = no hard limit)")
+    parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this, running agents finish (default: 1800s)")
     parser.add_argument("--continuous", action="store_true",
                         help="Run ticks back-to-back until no issues remain (greenfield mode)")
     args = parser.parse_args()
@@ -337,7 +335,7 @@ def main():
             budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
             notifications=repo_cfg.get("notifications", {}),
             max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
-            hard_timeout=args.hard_timeout or repo_cfg.get("hard_timeout", 0),
+
         )
 
         # Success — reset failure counter
@@ -401,7 +399,7 @@ def main():
                     budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
                     notifications=repo_cfg.get("notifications", {}),
                     max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
-                    hard_timeout=args.hard_timeout or repo_cfg.get("hard_timeout", 0),
+        
                 )
                 state.consecutive_failures = 0
                 state.last_success = now

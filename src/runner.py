@@ -323,7 +323,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         limits: dict | None = None, force_plan: bool = False,
         max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None,
         notifications: dict | None = None,
-        max_tick_duration: int = 1800, hard_timeout: int = 0):
+        max_tick_duration: int = 1800):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -389,11 +389,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info("🌱 Greenfield repo detected — switching to sequential mode")
         max_parallel = 1
 
-    # Time limits:
-    # - max_tick_duration (soft): don't START new issues after this, but let running ones finish
-    # - hard_timeout: cancel everything and stop the tick entirely
-    _hard_deadline = (start + hard_timeout) if hard_timeout > 0 else float("inf")
-
+    # Soft time limit: don't START new issues after max_tick_duration,
+    # but let running agents finish naturally.
     # Estimate initial batch size from soft limit
     _elapsed = time.time() - start
     _remaining = max_tick_duration - _elapsed
@@ -555,18 +552,6 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 futs[f] = i
 
             while futs:
-                # Hard timeout: cancel all pending futures and stop
-                if time.time() >= _hard_deadline:
-                    logger.warning(f"  [hard timeout] {hard_timeout}s elapsed — cancelling {len(futs)} pending agent(s)")
-                    for pending_f in futs:
-                        pending_f.cancel()
-                    for pending_f, pending_issue in list(futs.items()):
-                        _cleanup_issue(pending_issue)
-                        run_outcomes.append({"number": pending_issue["number"], "title": pending_issue["title"],
-                                             "outcome": "failed", "reason": "hard timeout — tick cancelled"})
-                    futs.clear()
-                    break
-
                 completed_iter = as_completed(futs)
                 f = next(completed_iter)
                 issue = futs.pop(f)
