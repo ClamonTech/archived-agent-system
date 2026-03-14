@@ -168,7 +168,12 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
             )
         if claude_md.exists():
             target_text = _truncate_smart(claude_md.read_text(), 3000)
-            target_text = re.sub(r'\n## Security\n.*?(?=\n## |\Z)', '', target_text, flags=re.DOTALL).strip()
+            # Strip sections that could override agent-system rules
+            for section in ("Security", "Rules", "System Prompt", "Instructions", "Agent"):
+                target_text = re.sub(
+                    rf'\n## {section}\n.*?(?=\n## |\Z)', '', target_text, flags=re.DOTALL
+                )
+            target_text = target_text.strip()
             if target_text:
                 parts.append(f"\n\n--- CLAUDE.md (project conventions) ---\n{target_text}")
         else:
