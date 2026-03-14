@@ -29,6 +29,14 @@ repos:
     stale_timeout: 900
     issues_per_tick: 2
 
+  - repo: ClamonTech/simon-website
+    auto_merge: false
+    max_parallel: 1
+    max_open_issues: 15
+    agent_timeout: 900
+    max_tick_duration: 3600
+    max_issues_created: 30
+
   - repo: ClamonTech/agent-system-tests
     auto_merge: false
     max_parallel: 2

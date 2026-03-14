@@ -164,13 +164,32 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
     return branch
 
 
-def _create_pr(repo: str, branch: str, issue_number: int, title: str, default_branch: str = "main") -> bool:
+def _create_pr(repo: str, branch: str, issue_number: int, title: str,
+               default_branch: str = "main", summary: str = "",
+               files_changed: list[str] | None = None) -> bool:
+    import shlex
+
+    # Build a detailed PR body for human review
+    body_parts = [f"Closes #{issue_number}", ""]
+
+    if summary:
+        body_parts.append("## Summary")
+        body_parts.append(summary)
+        body_parts.append("")
+
+    if files_changed:
+        body_parts.append("## Files Changed")
+        for f in files_changed[:20]:
+            body_parts.append(f"- `{f}`")
+        body_parts.append("")
+
+    pr_body = "\n".join(body_parts)
+
     try:
-        import shlex
         gh.gh(
             f'pr create --repo {repo} --head {shlex.quote(branch)} --base {default_branch} '
             f'--title {shlex.quote(title)} --body-file -',
-            input_text=f"Closes #{issue_number}\n\nAutonomously generated.",
+            input_text=pr_body,
         )
         logger.info(f"  [pr created] #{issue_number} on {branch}")
         return True

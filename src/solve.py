@@ -356,7 +356,9 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     _log_event(repo, "branch_pushed", {"number": number, "branch": branch})
 
     if not auto_merge:
-        pr_ok = _create_pr(repo, branch, number, title, default_branch)
+        files = parsed.get("files_changed") or []
+        pr_ok = _create_pr(repo, branch, number, title, default_branch,
+                           summary=summary, files_changed=files)
         if not pr_ok:
             raise RuntimeError(f"PR creation failed for branch `{branch}`")
         gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{summary}")

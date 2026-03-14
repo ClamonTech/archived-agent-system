@@ -196,8 +196,11 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
 
     try:
         full = gh.get_issue(repo, number)
+        comments = full.get("comments", [])
+
+        # Collect agent failure comments
         failure_comments = [
-            c["body"] for c in full.get("comments", [])
+            c["body"] for c in comments
             if "❌ Failed" in c.get("body", "") or "❌ Merge failed" in c.get("body", "")
         ]
         if failure_comments:
@@ -206,6 +209,19 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
                 f"\n\n--- PREVIOUS ATTEMPTS FAILED ({len(failure_comments)} attempt(s)) ---\n"
                 f"{analysis}\n"
                 f"This is retry #{len(failure_comments) + 1}. Follow the guidance above."
+            )
+
+        # Collect human review feedback (non-bot comments that aren't agent status updates)
+        human_comments = [
+            c["body"] for c in comments
+            if c.get("body")
+            and "## 🤖" not in c["body"]
+            and "agent" not in c.get("authorAssociation", "").lower()
+        ]
+        if human_comments:
+            feedback = "\n\n---\n\n".join(c[:500] for c in human_comments[-3:])
+            parts.append(
+                f"\n\n--- HUMAN REVIEW FEEDBACK (address these comments) ---\n{feedback}"
             )
     except RuntimeError:
         pass
