@@ -47,14 +47,19 @@
 - Agents work in isolated worktrees — never modify the shared clone directly
 - Merges happen sequentially in the main thread
 - `ALL_STATUS_LABELS` gates which issues get picked up — don't remove labels from it without understanding the flow
-- 6-step verification pipeline: diff security → code quality → build check → lint → smoke tests → per-issue verify
+- Verification pipeline: diff security (hard reject) → lint → smoke tests → per-issue verify
 - Dependency ordering: issues with `depends on #N` / `blocked by #N` are solved in order
 - Greenfield mode: auto-detected, runs issues sequentially
 - Time-based soft limit: `max_tick_duration` replaces `issues_per_tick`
 
+## Documentation
+- When changing the verification pipeline, runner loop, daemon behavior, CLI commands, or config schema: update README.md, ARCHITECTURE.md, and CHEATSHEET.md to match
+- When adding or removing a module: update the Architecture section in this file and ARCHITECTURE.md
+- Keep the GitHub repo description in sync with major capability changes
+
 ## Security
 - The model is NOT a trusted principal — security relies on external controls, not prompt compliance
-- Two-tier diff scan: `_HARD_REJECT_PATTERNS` (unconditional block) vs `_SOFT_FLAG_PATTERNS` (agent review)
+- Diff scan: `_HARD_REJECT_PATTERNS` (unconditional block), `_SOFT_FLAG_PATTERNS` (logged for human review, not auto-rejected)
 - Never pass user-controlled strings (issue titles, branch names, bodies) into shell commands unescaped — use `shlex.quote()`
 - Branch names from agent output are validated against `^[a-zA-Z0-9._/\-]+$`
 - Issue bodies go through `--body-file -` (stdin), never interpolated into shell strings

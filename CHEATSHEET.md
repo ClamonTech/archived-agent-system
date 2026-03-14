@@ -90,13 +90,13 @@ logs/
 
 ## ✅ Verification Pipeline Order
 
-Each PR goes through these stages sequentially. A failure at any stage stops the pipeline.
+Each merge goes through these stages sequentially. A failure at any stage auto-reverts.
 
 ```
-1. build     →  compile / install dependencies
-2. lint      →  static analysis and formatting
-3. test      →  test suite
-4. verify    →  custom verify_cmd (if configured)
+1. diff security  →  hard reject secrets (AWS keys, private keys, tokens)
+2. lint           →  auto-detected (ruff/eslint/swiftlint/clippy/golangci-lint)
+3. smoke tests    →  auto-detected (pytest/npm/cargo/go/swift/playwright)
+4. per-issue verify → commands from ## Verify section (chained with &&)
 ```
 
 ---

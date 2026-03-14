@@ -36,10 +36,8 @@ Daemon loop (every N seconds, per repo)
   │   ├─ Agent implements fix in isolated git worktree
   │   ├─ Push branch
   │   └─ Auto-merge or create PR (per config)
-  │       ├─ 6-step verification pipeline
-  │       │   ├─ Diff security scan (two-tier)
-  │       │   ├─ Code quality checks (7 checks)
-  │       │   ├─ Build check (npm/cargo/swift/go build)
+  │       ├─ Verification pipeline
+  │       │   ├─ Diff security scan (hard reject secrets)
   │       │   ├─ Auto-detected lint (ruff/eslint/swiftlint/clippy/golangci-lint)
   │       │   ├─ Smoke tests — auto-revert on failure
   │       │   └─ Per-issue verify commands
@@ -282,16 +280,14 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full module map and data flow dia
 - **Atomic state writes** — state files are written via temp + `os.replace()` to prevent corruption on crash
 - **Dependency ordering** — issues with `depends on #N` / `blocked by #N` are solved after their dependencies
 
-## ✅ 6-Step Verification Pipeline
+## ✅ Verification Pipeline
 
-Every agent solution goes through a full verification pipeline before merging:
+Every agent solution goes through verification before merging:
 
-1. **Diff security** — two-tier scan (hard reject secrets, soft flag suspicious patterns)
-2. **Code quality** — 7 checks on diffs (empty excepts, debug statements, TODOs, hardcoded URLs, magic numbers, large functions, duplicate blocks)
-3. **Build check** — auto-detected: `npm build`, `cargo build`, `swift build`, `go build`
-4. **Lint** — auto-detected: `ruff`, `eslint`, `swiftlint`, `clippy`, `golangci-lint`
-5. **Smoke tests** — auto-detected test runner, auto-revert on failure
-6. **Per-issue verify** — multi-step commands from issue body (chained with `&&`)
+1. **Diff security** — hard reject real secrets (AWS keys, private keys, API tokens). Soft flags logged for human review.
+2. **Lint** — auto-detected: `ruff`, `eslint`, `swiftlint`, `clippy`, `golangci-lint`
+3. **Smoke tests** — auto-detected test runner (pytest/npm/cargo/go/swift/playwright), auto-revert on failure
+4. **Per-issue verify** — multi-step commands from issue body (chained with `&&`), auto-revert on failure
 
 ## 🔔 Notifications
 

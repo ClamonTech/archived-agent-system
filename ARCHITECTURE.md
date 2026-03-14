@@ -26,7 +26,7 @@ Autonomous multi-repo agent that continuously processes GitHub issues. Each tick
         │          │           │           │          │
    ┌────▼───┐ ┌───▼────┐ ┌────▼────┐ ┌────▼───┐ ┌───▼──────┐
    │ Solve  │ │ Verify │ │ Health  │ │ Plan   │ │ Retro    │
-   │parallel│ │ 6-step │ │ analyze │ │ create │ │ Opus     │
+   │parallel│ │ 4-step │ │ analyze │ │ create │ │ Opus     │
    └────────┘ └────────┘ └─────────┘ └────────┘ └──────────┘
 ```
 
@@ -70,7 +70,7 @@ SOLVE PHASE (parallel or sequential in greenfield mode):
 12. Apply retrospective tuning (skip/sequence certain issues)
 13. Apply circuit breaker (throttle to 1 or pause entirely)
 14. Submit to ThreadPoolExecutor (max_workers=max_parallel, or 1 in greenfield)
-15. As agents complete: run 6-step verification → merge (serial, via lock)
+15. As agents complete: run 4-step verification → merge (serial, via lock)
 16. Backfill: if capacity available, pick new eligible issues
 17. Time check: stop submissions when max_tick_duration exceeded
 
@@ -126,38 +126,30 @@ Auto-detected when a repo has few files and a `PROJECT.md`. Characteristics:
 - `_analyze_abandoned_issue()` — Opus post-mortem, creates follow-up issues
 - `_analyze_for_retry()` — Opus failure pattern analysis for retry guidance
 
-### 6-Step Verification Pipeline
+### 4-Step Verification Pipeline
 
 ```
 Agent branch ready
         │
         ▼
 ┌──────────────────┐
-│ 1. Diff Security │  Hard reject secrets, soft flag suspicious patterns
+│ 1. Diff Security │  Hard reject secrets (AWS keys, private keys, tokens)
+│                  │  Soft flags logged for human review (not auto-rejected)
 └────────┬─────────┘
          ▼
 ┌──────────────────┐
-│ 2. Code Quality  │  7 checks: empty excepts, debug stmts, TODOs,
-│                  │  hardcoded URLs, magic numbers, large funcs, dupes
-└────────┬─────────┘
-         ▼
-┌──────────────────┐
-│ 3. Build Check   │  Auto-detected: npm build, cargo build,
-│                  │  swift build, go build
-└────────┬─────────┘
-         ▼
-┌──────────────────┐
-│ 4. Lint          │  Auto-detected: ruff, eslint, swiftlint,
+│ 2. Lint          │  Auto-detected: ruff, eslint, swiftlint,
 │                  │  clippy, golangci-lint
 └────────┬─────────┘
          ▼
 ┌──────────────────┐
-│ 5. Smoke Tests   │  Auto-detected test runner, auto-revert on failure
+│ 3. Smoke Tests   │  Auto-detected test runner, auto-revert on failure
+│                  │  (pytest/npm/cargo/go/swift/playwright)
 └────────┬─────────┘
          ▼
 ┌──────────────────┐
-│ 6. Per-issue     │  Multi-step verify commands from issue body
-│    Verify        │  (chained with &&)
+│ 4. Per-issue     │  Multi-step verify commands from issue body
+│    Verify        │  (chained with &&), auto-revert on failure
 └──────────────────┘
 ```
 
@@ -165,7 +157,7 @@ Agent branch ready
 
 **`src/merge.py`** — Git merge and smoke tests.
 
-- `_merge_branch()` — Fetch → diff size check → 6-step verification → rebase → squash merge → push
+- `_merge_branch()` — Fetch → diff size check → 4-step verification → rebase → squash merge → push
 - `_rebase_branch()` — Rebase with `--force-with-lease`, abort on conflict
 - `_run_smoke_tests()` — Auto-detects test runner (pytest/npm/make/cargo/go/swift)
 - `_create_pr()` — Push branch and create PR (for `auto_merge: false` repos)
@@ -340,7 +332,7 @@ config.yaml                                    GitHub
               │      │      │     │       (skill)    issues
           claude.py  │  lessons   │
               │      │            │
-         worktree    │   6-step verification
+         worktree    │   4-step verification
          (isolated)  │      │
               │      │      ├─ diff_security.py
               ▼      ▼      ├─ code_quality.py
@@ -417,12 +409,11 @@ See [SECURITY.md](SECURITY.md) for the full threat model.
 2. **Tool allowlist** — Agents can only use Read/Edit/Write/Glob/Grep + specific Bash prefixes
 3. **Environment stripping** — All sensitive env vars removed from agent subprocesses
 4. **GLOBAL_RULES** — Security rules in system prompt (cannot override via issue content)
-5. **Diff scanning** — Two-tier: hard-reject real secrets, soft-flag suspicious patterns
+5. **Diff scanning** — Hard-reject real secrets, soft-flag suspicious patterns (logged for human review)
 6. **Diff size limits** — Reject oversized diffs (configurable per-repo)
-7. **Code quality** — 7 automated checks on agent diffs
-8. **Build & lint** — Auto-detected build and lint verification
-9. **Smoke tests** — Auto-revert merges that break tests
-10. **Per-issue verify** — Custom verification commands from structured stories
-11. **Audit trail** — All security scan results logged to `security_audit.jsonl`
+7. **Lint** — Auto-detected project linter runs on merged code
+8. **Smoke tests** — Auto-revert merges that break tests
+9. **Per-issue verify** — Custom verification commands from structured stories
+10. **Audit trail** — All security scan results logged to `security_audit.jsonl`
 
 **Trust model:** The agent is NOT a trusted principal. Security relies on external controls (allowlists, scanning, sandboxing), not on prompt compliance.
