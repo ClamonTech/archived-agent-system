@@ -54,7 +54,7 @@ from src.cli_output import (
     print_run_header, print_issue_solved, print_issue_failed,
     print_issue_skipped, print_circuit_breaker, print_run_summary,
 )
-from src.brainstorm import is_greenfield
+from src.prompts import is_greenfield
 
 # Re-export for tests and external consumers
 from src.prompts import _build_issue_prompt, _detect_repo_context, _append_lesson, _read_lessons, _LESSONS_MAX_ENTRIES  # noqa: F401

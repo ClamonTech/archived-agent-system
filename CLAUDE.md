@@ -29,7 +29,6 @@
 - `src/retrospective.py` — Opus-powered post-run analysis
 - `src/diff_security.py` — two-tier diff scanning, audit trail
 - `src/lint.py` — auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint)
-- `src/brainstorm.py` — interactive PRD brainstorming
 - `src/prd_validation.py` — PRD validation (criteria quality, duplicates, vague rejection)
 - `src/notifications.py` — webhook notifications (Slack/Discord)
 - `src/cli_output.py` — colored CLI output, run summary tables
@@ -38,7 +37,7 @@
 - `src/logging_utils.py` — event logging, summaries, pruning
 - `src/state.py` — typed state persistence, circuit breaker, atomic writes
 - `skills/` — markdown prompts injected into agent calls
-- `run.py` — single-run entry point + loop mode (--loop) + CLI commands (--init, --validate, --brainstorm)
+- `run.py` — single-run entry point + loop mode (--loop) + CLI commands (--init, --validate)
 - `server.py` — unified dashboard + webhook server
 
 ## Important patterns

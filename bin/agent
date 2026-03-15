@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
 # agent — CLI wrapper for agent-system
-#
-# Usage:
-#   agent run owner/repo              Run a single tick
-#   agent start owner/repo            Start loop (periodic)
-#   agent start owner/repo --now      Start loop (continuous, no delay)
-#   agent brainstorm owner/repo       Interactive project brainstorming
-#   agent init owner/repo             Auto-detect tech stack, generate config
-#   agent validate                    Check config.yaml for errors
-#   agent history [N]                 Show recent run summaries
-#   agent server                      Start dashboard + webhook server
-#   agent status                      Show health check (JSON)
-#   agent dry-run owner/repo          Preview what would happen
 
 set -euo pipefail
 
@@ -26,7 +14,6 @@ Commands:
   run REPO [flags]          Run a single tick for a repo
   start REPO [flags]        Start the loop (periodic)
   start REPO --now          Continuous mode (no delay between ticks)
-  brainstorm REPO           Interactive project brainstorming → PROJECT.md
   init REPO                 Auto-detect tech stack, generate config entry
   validate                  Validate config.yaml
   history [N]               Show last N run summaries (default: 10)
@@ -42,7 +29,6 @@ Flags (for run/start):
   --config PATH             Path to config.yaml
 
 Examples:
-  agent brainstorm owner/my-app
   agent start owner/my-app --now
   agent run owner/my-app --dry-run
   agent history 5
@@ -62,7 +48,6 @@ case "$CMD" in
         python3 run.py "$@"
         ;;
     start)
-        # Check for --now flag → --interval 0
         ARGS=("--loop")
         for arg in "$@"; do
             if [ "$arg" = "--now" ]; then
@@ -72,9 +57,6 @@ case "$CMD" in
             fi
         done
         python3 run.py "${ARGS[@]}"
-        ;;
-    brainstorm)
-        python3 run.py --brainstorm "$@"
         ;;
     init)
         python3 run.py --init "$@"

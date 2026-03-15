@@ -14,6 +14,31 @@ _AGENT_ROOT = Path(__file__).resolve().parent.parent
 
 _LESSONS_MAX_ENTRIES = 10
 
+_SOURCE_EXTS = {
+    ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".rb",
+    ".java", ".kt", ".swift", ".cs", ".cpp", ".c", ".php",
+    ".html", ".css", ".scss", ".vue", ".svelte",
+}
+
+
+def _count_source_files(repo_dir: Path) -> int:
+    try:
+        tree = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=10,
+        ).stdout
+    except Exception:
+        return 0
+    count = 0
+    for line in tree.splitlines():
+        if line.strip() and Path(line).suffix in _SOURCE_EXTS:
+            count += 1
+    return count
+
+
+def is_greenfield(repo_dir: Path, threshold: int = 5) -> bool:
+    return _count_source_files(repo_dir) < threshold
+
 
 def _truncate_smart(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:

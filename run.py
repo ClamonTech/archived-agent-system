@@ -233,7 +233,6 @@ def main():
     parser.add_argument("--force-plan", action="store_true", help="Force planning even if inputs are unchanged")
     parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
-    parser.add_argument("--brainstorm", metavar="REPO", help="Interactive brainstorming to generate PROJECT.md")
     parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this, running agents finish (default: 1800s)")
     parser.add_argument("--loop", action="store_true", help="Run in daemon loop mode (repeats ticks)")
     parser.add_argument("--interval", type=int, help="Seconds between ticks in loop mode (default: config or 900, 0 = continuous)")
@@ -260,22 +259,6 @@ def main():
     if args.init:
         from src.init_repo import init_repo
         init_repo(args.init, args.config)
-        return
-
-    if args.brainstorm:
-        from src.brainstorm import brainstorm_and_save
-        check_dependencies()
-        repo_cfg = {}
-        try:
-            config = load_config(args.config)
-            for rc in config.get("repos", []):
-                if rc["repo"] == args.brainstorm:
-                    repo_cfg = rc
-                    break
-        except (FileNotFoundError, yaml.YAMLError):
-            pass
-        brainstorm_and_save(args.brainstorm, args.config,
-                            model=repo_cfg.get("model", "sonnet"))
         return
 
     check_dependencies()
