@@ -314,9 +314,11 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
                 default_branch: str = "main",
                 log_path: Path | None = None,
                 open_prs: list[dict] | None = None,
-                rules: str = "") -> tuple[str, str, dict] | str:
+                rules: str = "",
+                reuse_branch: str = "") -> tuple[str, str, dict] | str:
     """Run agent and push branch. Returns (branch, agent_result, usage) if auto_merge and a branch
-    was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise."""
+    was pushed; returns an outcome string ("no-code", "abandoned", "pr-created") otherwise.
+    reuse_branch: if set, force-push to this existing branch (updates the open PR in place)."""
     number = issue["number"]
     title = issue["title"]
 
@@ -355,13 +357,28 @@ def _solve_only(repo: str, issue: dict, repo_dir: Path, auto_merge: bool,
     branch = parsed["branch"]
     _log_event(repo, "branch_pushed", {"number": number, "branch": branch})
 
+    # If reusing an existing PR branch, force-push the new solution there
+    if reuse_branch and reuse_branch != branch and not auto_merge:
+        try:
+            _git(f"push origin {branch}:{reuse_branch} --force-with-lease", repo_dir)
+            _git(f"push origin --delete {branch}", repo_dir)
+            logger.info(f"  [pr-update] #{number}: pushed to existing branch {reuse_branch}")
+            branch = reuse_branch
+        except RuntimeError as e:
+            logger.warning(f"  [pr-update] #{number}: could not reuse branch {reuse_branch}: {e}")
+
     if not auto_merge:
-        files = parsed.get("files_changed") or []
-        pr_ok = _create_pr(repo, branch, number, title, default_branch,
-                           summary=summary, files_changed=files)
-        if not pr_ok:
-            raise RuntimeError(f"PR creation failed for branch `{branch}`")
-        gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{summary}")
+        if not reuse_branch:
+            # New PR
+            files = parsed.get("files_changed") or []
+            pr_ok = _create_pr(repo, branch, number, title, default_branch,
+                               summary=summary, files_changed=files)
+            if not pr_ok:
+                raise RuntimeError(f"PR creation failed for branch `{branch}`")
+            gh.comment(repo, number, f"## 🤖 Agent\n\nPR created for review.\n\n{summary}")
+        else:
+            # Existing PR — just comment that it was updated
+            gh.comment(repo, number, f"## 🤖 Agent\n\n🔄 PR updated based on your feedback.\n\n{summary}")
         gh.add_label(repo, number, LABEL_REVIEW)
         return "pr-created"
 
@@ -545,7 +562,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
                    open_prs: list[dict] | None = None,
                    rules: str = "",
                    max_retries: int = MAX_RETRIES,
-                   max_agent_timeout: int = 1200) -> tuple[str, str, int, dict] | str | None:
+                   max_agent_timeout: int = 1200,
+                   reuse_branch: str = "") -> tuple[str, str, int, dict] | str | None:
     """Solve an issue and push a branch. Returns (branch, agent_result, effective_timeout)
     if auto_merge and the agent pushed a branch; an outcome string ("no-code", "abandoned",
     "pr-created") for non-merge outcomes; None on failure (already recorded).
@@ -572,7 +590,8 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
 
     try:
         result = _solve_only(repo, issue, repo_dir, auto_merge, model, effective_timeout,
-                             default_branch, log_path=log_path, open_prs=open_prs, rules=rules)
+                             default_branch, log_path=log_path, open_prs=open_prs, rules=rules,
+                             reuse_branch=reuse_branch)
         if isinstance(result, tuple):
             branch, agent_result, usage = result
             return (branch, agent_result, effective_timeout, usage)

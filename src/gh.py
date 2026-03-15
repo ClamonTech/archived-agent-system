@@ -178,6 +178,15 @@ def list_prs(repo: str, label: Optional[str] = None, limit: int = 500) -> list[d
     return json.loads(raw) if raw else []
 
 
+def get_pr_comments(repo: str, number: int) -> list[dict]:
+    """Get comments on a PR (issue comments + review comments)."""
+    try:
+        raw = gh(f"api repos/{repo}/issues/{number}/comments")
+        return json.loads(raw) if raw else []
+    except (RuntimeError, json.JSONDecodeError):
+        return []
+
+
 def get_pr_diff(repo: str, number: int) -> str:
     """Get the diff for a PR."""
     return gh(f"pr diff {number} --repo {repo}")

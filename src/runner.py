@@ -72,6 +72,10 @@ logger = logging.getLogger(__name__)
 _active_issues: set[int] = set()
 _active_issues_lock = threading.Lock()
 
+# When a human comments on an open PR, store the branch name so the agent
+# can force-push to the same branch (keeping the PR and conversation intact).
+_pr_branches_for_reuse: dict[int, str] = {}
+
 
 # ── Labels ───────────────────────────────────────────────────────────────────
 
@@ -315,6 +319,34 @@ def _sweep_pr_status(repo: str) -> bool:
             except Exception:
                 pass
             gh.remove_label(repo, number, LABEL_REVIEW)
+        elif state == "OPEN":
+            # Check for new human comments — if found, reset for re-solve
+            pr_number = pr.get("number")
+            if not pr_number:
+                continue
+            try:
+                comments = gh.get_pr_comments(repo, pr_number)
+            except Exception:
+                continue
+            if not comments:
+                continue
+            # Find last bot comment and last human comment
+            last_bot_ts = ""
+            last_human_ts = ""
+            for c in comments:
+                body = c.get("body", "")
+                ts = c.get("created_at", "")
+                if "🤖" in body:
+                    last_bot_ts = max(last_bot_ts, ts)
+                else:
+                    last_human_ts = max(last_human_ts, ts)
+            # If human commented after the bot's last message, they want changes
+            if last_human_ts and last_human_ts > last_bot_ts:
+                branch = pr.get("headRefName", "")
+                logger.info(f"  [pr-sweep] #{number}: human feedback on PR #{pr_number} → re-solving")
+                gh.remove_label(repo, number, LABEL_REVIEW)
+                # Store the branch name so the agent can push to the same branch
+                _pr_branches_for_reuse[number] = branch
 
     return any_merged
 
@@ -623,10 +655,12 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         with ThreadPoolExecutor(max_workers=max_parallel) as pool:
             futs = {}
             for i in to_solve:
+                _reuse = _pr_branches_for_reuse.pop(i["number"], "")
                 f = pool.submit(
                     process_issue, repo, i, repo_dir, auto_merge, model,
                     agent_timeout, default_branch, open_prs=open_prs, rules=rules,
                     max_retries=_max_retries, max_agent_timeout=max_agent_timeout,
+                    reuse_branch=_reuse,
                 )
                 futs[f] = i
 
