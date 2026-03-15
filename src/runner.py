@@ -276,8 +276,11 @@ def _sweep_pr_status(repo: str) -> bool:
         m = re.match(r'^issue-(\d+)/', branch)
         if m:
             issue_num = int(m.group(1))
-            pr_by_issue[issue_num] = pr
             prs_per_issue.setdefault(issue_num, []).append(pr)
+            # Prefer OPEN PRs over closed/merged ones
+            existing = pr_by_issue.get(issue_num)
+            if not existing or pr.get("state", "").upper() == "OPEN":
+                pr_by_issue[issue_num] = pr
 
     # Close duplicate open PRs (keep the newest one per issue)
     for issue_num, prs in prs_per_issue.items():
