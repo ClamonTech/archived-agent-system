@@ -569,11 +569,27 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
             logger.info(f"  [retro tuning] sequencing: keeping #{keep['number']}, "
                         f"deferring {to_remove}")
 
-    # PR mode: only solve one issue at a time — wait for previous PR to be merged
+    # PR mode: one PR at a time. Close excess, wait for the one remaining.
     if not auto_merge and not dry_run:
         pending_prs = [i for i in all_issues if LABEL_REVIEW in get_label_names(i)]
+        if len(pending_prs) > 1:
+            # Keep the highest priority one, close the rest
+            pending_sorted = _sort_by_priority(pending_prs)
+            keep = pending_sorted[0]
+            for excess in pending_sorted[1:]:
+                number = excess["number"]
+                logger.info(f"  [pr mode] closing excess PR for #{number} — only one PR at a time")
+                try:
+                    # Find and close the PR, delete its branch
+                    pr_raw = gh.gh(f"pr list --repo {repo} --state open --head issue-{number}/ --json number --limit 5")
+                    for pr in json.loads(pr_raw) if pr_raw else []:
+                        gh.gh(f"pr close {pr['number']} --repo {repo} --delete-branch")
+                except (RuntimeError, json.JSONDecodeError):
+                    pass
+                gh.remove_label(repo, number, LABEL_REVIEW)
+            pending_prs = [keep]
         if pending_prs:
-            logger.info(f"  [pr mode] {len(pending_prs)} PR(s) awaiting review — not starting new work")
+            logger.info(f"  [pr mode] PR for #{pending_prs[0]['number']} awaiting review — not starting new work")
             to_solve = []
 
     # Tiered circuit breaker
