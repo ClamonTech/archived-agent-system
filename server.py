@@ -396,13 +396,39 @@ class ServerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_file(self, filepath: str, content_type: str):
+        try:
+            data = Path(filepath).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except FileNotFoundError:
+            self._send_html("<h1>404 Not Found</h1>", 404)
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         try:
-            if path == "/health":
+            # Static dashboard files
+            if path == "/":
+                self._send_file(str(_ROOT / "dashboard" / "index.html"), "text/html; charset=utf-8")
+            elif path == "/dashboard/style.css":
+                self._send_file(str(_ROOT / "dashboard" / "style.css"), "text/css; charset=utf-8")
+            elif path == "/dashboard/app.js":
+                self._send_file(str(_ROOT / "dashboard" / "app.js"), "application/javascript; charset=utf-8")
+
+            # API endpoints
+            elif path == "/api/health" or path == "/health":
                 self._send_json(_health_check())
-            elif path == "/":
+            elif path.startswith("/api/repo/") and path.endswith("/events"):
+                repo = path[len("/api/repo/"):-len("/events")]
+                events = read_events(repo, limit=200)
+                self._send_json(events)
+
+            # Legacy HTML views (still accessible)
+            elif path == "/legacy":
                 self._send_html(view_overview())
             elif path.startswith("/repo/"):
                 rest = path[len("/repo/"):]
@@ -411,6 +437,7 @@ class ServerHandler(BaseHTTPRequestHandler):
                     self._send_html(view_events(repo))
                 else:
                     self._send_html(view_repo(rest))
+
             else:
                 self._send_html("<h1>404 Not Found</h1>", 404)
         except Exception as e:
