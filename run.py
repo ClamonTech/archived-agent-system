@@ -403,7 +403,8 @@ def main():
         state = _load_state(args.repo)
         state.total_runs += 1
 
-        logger.info(f"▶ Tick {tick}")
+        _mode_tag = " [continuous]" if continuous else ""
+        logger.info(f"▶ Tick {tick}{_mode_tag}")
         try:
             run(
                 repo=args.repo,
