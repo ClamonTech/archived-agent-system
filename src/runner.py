@@ -743,7 +743,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 _under_cap = issues_per_tick == 0 or total_submitted < issues_per_tick
                 if _past_soft and futs:
                     logger.info(f"  [soft limit] {max_tick_duration}s elapsed — no new submissions, waiting for {len(futs)} running agent(s)")
-                if _has_time and _under_cap:
+                if _has_time and _under_cap and auto_merge:
                     try:
                         fresh = gh.list_open_issues(repo)
                         candidates = [
