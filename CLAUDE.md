@@ -29,7 +29,6 @@
 - `src/retrospective.py` — Opus-powered post-run analysis
 - `src/diff_security.py` — two-tier diff scanning, audit trail
 - `src/lint.py` — auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint)
-- `src/prd_validation.py` — PRD validation (criteria quality, duplicates, vague rejection)
 - `src/notifications.py` — webhook notifications (Slack/Discord)
 - `src/cli_output.py` — colored CLI output, run summary tables
 - `src/init_repo.py` — auto-detect tech stack, generate config
@@ -48,7 +47,7 @@
 - Verification pipeline: diff security (hard reject) → lint → smoke tests → per-issue verify
 - Dependency ordering: issues with `depends on #N` / `blocked by #N` are solved in order
 - Greenfield mode: auto-detected, runs issues sequentially
-- Time-based soft limit: `max_tick_duration` replaces `issues_per_tick`
+- Time-based soft limit: `max_tick_duration` controls how long a tick can run
 
 ## Documentation
 - When changing the verification pipeline, runner loop, CLI commands, or config schema: update README.md, docs/ARCHITECTURE.md, and docs/CHEATSHEET.md to match

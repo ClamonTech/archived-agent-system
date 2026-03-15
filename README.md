@@ -22,21 +22,25 @@ Uses [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) with your
 ## ⚡ How it works
 
 ```
-Daemon loop (every N seconds, per repo)
+Loop (python run.py --loop, per repo)
   │
   ├─ Self-update (git pull latest agent-system code)
   ├─ Clone/pull target repo
   ├─ Auto-detect tech stack (if no CLAUDE.md)
   ├─ Unstick stale issues
   │
-  ├─ Solve phase (parallel, dependency-ordered)
+  ├─ Solve phase
+  │   │  Two flows:
+  │   │  • auto_merge=true  → _solve_auto_merge (parallel, backfill)
+  │   │  • auto_merge=false → _solve_pr_mode (one issue, one open PR)
+  │   │
   │   ├─ Pick open issues sorted by priority + dependency graph
   │   ├─ Pre-solve: prompt injection scan on issue content
   │   ├─ Inject: target CLAUDE.md + agent-system rules + per-repo rules
   │   ├─ Agent implements fix in isolated git worktree
   │   ├─ Push branch
   │   └─ Auto-merge or create PR (per config)
-  │       ├─ Verification pipeline
+  │       ├─ 4-step verification pipeline
   │       │   ├─ Diff security scan (hard reject secrets)
   │       │   ├─ Auto-detected lint (ruff/eslint/swiftlint/clippy/golangci-lint)
   │       │   ├─ Smoke tests — auto-revert on failure
@@ -50,6 +54,8 @@ Daemon loop (every N seconds, per repo)
       ├─ Close outdated issues
       ├─ Create follow-up issues (capped, deduplicated)
       └─ Housekeeping-only mode when no PROJECT.md
+
+Stops when idle (default) or runs forever (--continuous)
 ```
 
 ## 🔧 Multi-repo setup
@@ -66,7 +72,7 @@ repos:
       webhook_url: "https://hooks.slack.com/services/XXX"  # Slack/Discord
 
   - repo: owner/api-server
-    auto_merge: false              # PRs for human review
+    auto_merge: false              # PRs for human review (one issue, one open PR)
     rules: "Never modify Dockerfile. Always run make test."
 
   - repo: owner/agent-system       # can maintain itself too
@@ -102,35 +108,6 @@ Create one seed issue ("Set up project structure"). The system will:
 
 For existing repos without PROJECT.md, agents solve issues and the planner runs in housekeeping-only mode (closing stale issues, no new issue creation).
 
-## 🧠 Interactive brainstorming
-
-Generate a structured PRD from a conversation:
-
-```bash
-python run.py --brainstorm owner/repo
-```
-
-This starts an interactive session that produces validated GitHub issues with structured stories:
-
-```markdown
-## What
-<description of the feature>
-
-## Acceptance Criteria
-- [ ] Criterion 1
-- [ ] Criterion 2
-
-## Verify
-```bash
-npm test && npm run lint
-```
-
-## Dependencies
-depends on #1, blocked by #3
-```
-
-Issues go through **PRD validation**: criteria quality checks, duplicate detection, and vague requirement rejection — before being created on GitHub.
-
 ## 📋 Requirements
 
 - Python 3.9+
@@ -157,8 +134,11 @@ python run.py --validate
 # Preview what would happen
 python run.py owner/my-repo --dry-run
 
-# Run the daemon
-python daemon.py --repo owner/my-repo
+# Run the loop (stops when idle)
+python run.py --loop --repo owner/my-repo
+
+# Run continuously (never stops)
+python run.py --loop --continuous --repo owner/my-repo
 ```
 
 ## 💻 Usage
@@ -171,21 +151,21 @@ python daemon.py --repo owner/my-repo
 | `python run.py REPO --dry-run` | Preview mode |
 | `python run.py --init REPO` | Auto-detect tech stack, generate config |
 | `python run.py --validate` | Check config.yaml for errors |
-| `python run.py --brainstorm REPO` | Interactive PRD brainstorming |
 | `python run.py --history N` | Show recent run summaries |
-| `python daemon.py --repo REPO` | Start daemon loop |
-| `python daemon.py --repo REPO --interval 0` | Continuous mode (no pause) |
+| `python run.py --loop --repo REPO` | Loop mode (stops when idle) |
+| `python run.py --loop --continuous --repo REPO` | Continuous loop (never stops) |
 
-### Daemon
+### Loop mode
 
 ```bash
-python daemon.py --repo owner/repo [options]
+python run.py --loop --repo owner/repo [options]
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--repo` | *(required)* | Target repository |
-| `--interval` | `900` | Seconds between runs (0 = continuous) |
+| `--loop` | | Enable loop mode (stops when idle) |
+| `--continuous` | | Never stop (use with `--loop`) |
 | `--agents` | `2` | Max parallel agents |
 | `--timeout` | `600` | Max seconds per run |
 | `--stale-timeout` | `1.5x timeout` | Seconds before stuck issues reset |
@@ -214,7 +194,7 @@ repos:
     agent_timeout: 600            # base seconds per agent (scaled by complexity)
     max_agent_timeout: 1200       # ceiling for complexity-scaled timeout
     stale_timeout: 900            # stuck issue reset threshold
-    max_tick_duration: 1800       # time-based soft limit (replaces issues_per_tick)
+    max_tick_duration: 1800       # time-based soft limit per tick (seconds)
     max_issues_created: 0         # lifetime cap on planner issues (0 = unlimited)
     rules: "Use pnpm. Run pnpm lint before pushing."
     limits:
@@ -234,12 +214,12 @@ repos:
 
 ```
 agent-system/
-├── daemon.py              # Loop runner (config-driven, --repo required)
-├── run.py                 # Single-run entry point + CLI commands
-├── webhook.py             # GitHub webhook trigger
-├── dashboard.py           # Web monitoring dashboard + /health JSON endpoint
+├── run.py                 # Entry point: single run, --loop mode, CLI commands
+├── server.py              # Unified dashboard + webhook server + /health endpoint
+├── bin/agent              # CLI wrapper
 ├── config.yaml            # Repo targets and settings
 ├── Dockerfile             # Docker deployment
+├── dashboard/             # Dashboard SPA (static assets)
 ├── src/
 │   ├── runner.py          # Core loop: solve → verify → merge → health → plan
 │   ├── claude.py          # Claude CLI wrapper, worktree management
@@ -251,9 +231,7 @@ agent-system/
 │   ├── health.py          # Health checks, failure classification, self-healing
 │   ├── retrospective.py   # Post-run Opus analysis and param tuning
 │   ├── diff_security.py   # Two-tier diff scanning with audit log
-│   ├── code_quality.py    # 7 quality checks on agent diffs
 │   ├── lint.py            # Auto-detected linting (ruff/eslint/swiftlint/clippy/golangci-lint)
-│   ├── brainstorm.py      # Interactive PRD brainstorming
 │   ├── prd_validation.py  # PRD validation (criteria quality, duplicates, vague rejection)
 │   ├── notifications.py   # Webhook notifications (Slack/Discord)
 │   ├── cli_output.py      # Colored CLI output and run summary tables
@@ -351,7 +329,7 @@ gh auth login
 claude auth login
 ```
 
-The dashboard exposes a `/health` JSON endpoint for monitoring.
+`server.py` exposes the dashboard and a `/health` JSON endpoint for monitoring.
 
 ## 📄 License
 

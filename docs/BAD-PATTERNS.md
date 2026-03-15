@@ -66,11 +66,7 @@ except:
     pass  # errors vanish silently
 ```
 
-**How caught:** `_check_empty_except` in `src/code_quality.py` scans the diff for lines matching `except.*:\s*$` followed by a bare `pass` with no explanatory comment. It looks at the next 2-3 lines after the except to determine if:
-- The only statement is `pass`
-- There is no comment explaining why the error is swallowed
-
-If both conditions are true, it generates a quality warning.
+**How caught:** Linting tools (e.g., `ruff`) flag bare except clauses and empty exception handlers. The auto-detected lint step in the 4-step verification pipeline catches these before merge.
 
 **How to fix:** Log the error, re-raise it, or handle the specific exception type:
 ```python
@@ -80,8 +76,6 @@ except ConnectionError:
     logger.warning("API unreachable, using cached data")
     result = cache.get_data()
 ```
-
-Quality warnings are currently informational (non-blocking) and posted as a comment on the issue, but they signal code that should be improved.
 
 ---
 
@@ -97,14 +91,7 @@ def process_order(order):
     return order.total * TAX_RATE
 ```
 
-**How caught:** `_check_debug_statements` in `src/code_quality.py` scans added lines against these patterns:
-- `\bprint\s*\(` — Python print
-- `\bconsole\.\s*log\s*\(` — JavaScript console.log
-- `\bdebugger\b` — JavaScript debugger
-- `\bbreakpoint\s*\(` — Python breakpoint
-- `\bpdb\b` — Python debugger
-
-Lines that are comments (starting with `#` or `//`) are excluded from detection.
+**How caught:** Linting tools catch debug statements. For example, `ruff` flags `print()` calls and `breakpoint()` usage. The lint step in the 4-step verification pipeline runs before merge.
 
 **How to fix:** Use the project's logging framework (`logging.getLogger(__name__)`, a structured logger, etc.) instead of print statements. Remove all breakpoints before committing.
 
@@ -258,24 +245,9 @@ def calculate_tax(amount, region):
     return amount * 0.1
 ```
 
-**How caught:** `_check_todos` in `src/code_quality.py` scans added lines for the pattern:
-```
-#.*\b(TODO|FIXME|HACK)\b|//.*\b(TODO|FIXME|HACK)\b
-```
-
-Any match generates a quality warning that is posted as a comment on the issue.
+**How caught:** Linting tools flag TODO/FIXME/HACK comments. The lint step in the 4-step verification pipeline catches these before merge.
 
 **How to fix:** The agent should either complete the work or, if something genuinely cannot be done in this PR, document what is left and why in the issue comments — not in inline code markers. The solve-issue skill instructs agents to "make real code changes — do not just describe what to do."
 
 ---
 
-## Additional Quality Checks
-
-The `src/code_quality.py` module runs several other checks that are not anti-patterns per se but catch common quality issues:
-
-- **Hardcoded URLs** — non-test, non-config files with `http://` or `https://` literals
-- **Magic numbers** — unexplained numeric literals (excluding common values like 10, 16, 32, 64, 100) in non-test, non-config files
-- **Large functions** — functions with 50+ added lines, suggesting the code should be broken up
-- **Duplicate code blocks** — 4+ consecutive identical lines appearing multiple times in the diff
-
-All quality checks are **informational and non-blocking**. They are posted as comments on the issue to guide improvement but do not prevent merging.

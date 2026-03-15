@@ -27,18 +27,16 @@ python -m pytest --ignore=repos -q
 | `src/merge.py` | Merge operations, smoke tests, PR creation |
 | `src/prompts.py` | Prompt construction, lessons.md, stack detection |
 
-### Verification (6-step pipeline)
+### Verification (4-step pipeline)
 | Module | Purpose |
 |--------|---------|
 | `src/diff_security.py` | Two-tier diff scanning, audit trail |
-| `src/code_quality.py` | 7 quality checks on agent diffs |
 | `src/lint.py` | Auto-detected linting (ruff, eslint, swiftlint, clippy, golangci-lint) |
 
-### Planning & Brainstorming
+### Planning
 | Module | Purpose |
 |--------|---------|
 | `src/planner.py` | Issue lifecycle, hash-based skip, deduplication |
-| `src/brainstorm.py` | Interactive PRD brainstorming (`--brainstorm`) |
 | `src/prd_validation.py` | PRD validation (criteria quality, duplicates, vague rejection) |
 
 ### Health & Observability
@@ -75,7 +73,7 @@ python -m pytest --ignore=repos -q
 - Run with: `python -m pytest --ignore=repos --tb=short -q`
 - All existing tests must pass before pushing
 - Add tests for new functionality
-- Key test files cover: runner, solve, merge, planner, health, diff_security, code_quality, lint, brainstorm, prd_validation, notifications
+- Key test files cover: runner, solve, merge, planner, health, diff_security, lint, prd_validation, notifications
 
 ## 💻 CLI commands
 
@@ -85,11 +83,10 @@ python -m pytest --ignore=repos -q
 | `python run.py REPO --dry-run` | Preview mode |
 | `python run.py --init REPO` | Auto-detect tech stack, generate config |
 | `python run.py --validate` | Check config.yaml for errors |
-| `python run.py --brainstorm REPO` | Interactive PRD brainstorming |
 | `python run.py --history N` | Show recent run summaries |
 | `python run.py --setup` | Install cron jobs |
-| `python daemon.py --repo REPO` | Start daemon loop |
-| `python daemon.py --repo REPO --interval 0` | Continuous mode |
+| `python run.py --loop --repo REPO` | Loop mode (stops when idle) |
+| `python run.py --loop --continuous --repo REPO` | Continuous loop (never stops) |
 
 ## 🔒 Security
 

@@ -51,31 +51,23 @@ python run.py owner/repo --dry-run
 
 This walks through the full pipeline without pushing branches or opening PRs. Check the console output for any config or permission issues before going live.
 
-## 6. 🧠 Brainstorming a Project
+## 6. 🔁 Running the Loop
 
 ```bash
-python run.py --brainstorm owner/repo
+python run.py --loop --repo owner/repo
 ```
 
-Interactive brainstorm mode produces a `PROJECT.md` with goals, milestones, and a rough issue breakdown. Edit the file to taste, then let the planner turn it into trackable issues.
+Loop mode polls for new or updated issues and processes them in order. It runs one tick, sleeps for the configured interval, then repeats. By default, the loop stops when there is no more work (idle).
 
-## 7. 👹 Running the Daemon
+## 7. ♾️ Continuous Mode for Greenfield
 
 ```bash
-python daemon.py --repo owner/repo
+python run.py --loop --continuous --repo owner/repo
 ```
 
-The daemon polls for new or updated issues and processes them in order. It runs one tick, sleeps for the configured interval, then repeats.
+Adding `--continuous` makes the loop run forever, picking up the next issue as soon as the current one finishes. Ideal for greenfield repos where you want rapid sequential progress.
 
-## 8. ♾️ Continuous Mode for Greenfield
-
-```bash
-python daemon.py --repo owner/repo --interval 0
-```
-
-Setting `--interval 0` removes the sleep between ticks, so the daemon continuously picks up the next issue as soon as the current one finishes. Ideal for greenfield repos where you want rapid sequential progress.
-
-## 9. 📊 Monitoring
+## 8. 📊 Monitoring
 
 Several ways to keep an eye on what the system is doing:
 
@@ -83,15 +75,15 @@ Several ways to keep an eye on what the system is doing:
 # Recent run history
 python run.py --history 5
 
-# Web dashboard
-python dashboard.py
+# Web dashboard + webhook server
+python server.py
 # Then open http://localhost:8080
 
-# Health check endpoint (when daemon is running)
+# Health check endpoint (when server is running)
 curl http://localhost:8080/health
 ```
 
-## 10. ⚠️ Common First-Run Issues
+## 9. ⚠️ Common First-Run Issues
 
 ### Auth errors
 - `gh auth status` must show your target org/repo as accessible.
@@ -104,4 +96,4 @@ curl http://localhost:8080/health
 ### Private repos
 - `gh auth login` must include the `repo` scope (selected by default for HTTPS).
 - SSH clones require your key added to the GitHub account that `gh` authenticated with.
-- If the daemon can clone but not push, check branch protection rules — you may need to allow the bot account to bypass them.
+- If the loop can clone but not push, check branch protection rules — you may need to allow the bot account to bypass them.

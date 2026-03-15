@@ -245,41 +245,6 @@ npm test && npm run lint && npm run build
 
 **Fix:** Ensure verify commands are self-contained and don't depend on external state. Keep them in the issue's `## Verify` section.
 
-### Code quality warnings
-
-The code quality checker (`src/code_quality.py`) runs 7 checks on diffs:
-
-1. Empty except blocks
-2. Debug statements (print, console.log, debugger)
-3. TODO/FIXME comments
-4. Hardcoded URLs (non-localhost)
-5. Magic numbers
-6. Large functions (50+ lines)
-7. Duplicate code blocks
-
-These are **non-blocking warnings** — they don't prevent merges but are logged and may be commented on PRs.
-
----
-
-## 📝 PRD Validation Issues
-
-### Brainstorm issues rejected
-
-When using `--brainstorm`, generated issues go through PRD validation (`src/prd_validation.py`):
-
-**Criteria quality rejection:**
-- Acceptance criteria are too vague (e.g., "it should work well")
-- Criteria are not testable or measurable
-- **Fix:** Make criteria specific and verifiable. Use concrete values, actions, and expected outcomes.
-
-**Duplicate detection:**
-- Issue is too similar to an existing open issue (similarity threshold)
-- **Fix:** Check existing issues first. Differentiate by being more specific about scope.
-
-**Vague requirement rejection:**
-- Issue description lacks specificity (e.g., "improve the UI")
-- **Fix:** Describe exactly what needs to change, where, and what the result should look like.
-
 ---
 
 ## 🌱 Greenfield Mode Issues

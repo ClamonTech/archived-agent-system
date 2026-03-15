@@ -12,8 +12,8 @@ Autonomous multi-repo agent that continuously processes GitHub issues. Each tick
               ┌────────────────┼────────────────┐
               │                │                │
         ┌─────▼─────┐   ┌─────▼─────┐   ┌──────▼──────┐
-        │ daemon.py  │   │  run.py   │   │ webhook.py  │
-        │ loop runner│   │ single run│   │ event-driven│
+        │  run.py   │   │  run.py   │   │ server.py   │
+        │ --loop    │   │ single run│   │ webhook+dash│
         └─────┬──────┘   └─────┬─────┘   └──────┬──────┘
               │                │                 │
               └────────────────┼─────────────────┘
@@ -34,20 +34,23 @@ Autonomous multi-repo agent that continuously processes GitHub issues. Each tick
 
 | File | Purpose | How it runs |
 |------|---------|-------------|
-| `daemon.py` | Config-driven loop, self-updates before each tick | `python daemon.py --repo owner/repo` |
-| `run.py` | Single execution with backoff and locking | `python run.py owner/repo` |
-| `webhook.py` | GitHub webhook server (POST triggers a run) | `python webhook.py --port 8080` |
-| `dashboard.py` | Read-only health monitoring web UI + `/health` JSON | `python dashboard.py` |
-
-### daemon.py
-
-Config-driven daemon with `--repo` required. Pulls latest agent-system code via `git pull --rebase` before each tick. Syntax-checks critical files after pull — reverts on error. Spawns `run.py` as a subprocess with a timeout. Handles SIGTERM/SIGINT for graceful shutdown. Use `--interval 0` for continuous mode.
+| `run.py` | Single run, loop mode, CLI commands | `python run.py owner/repo` |
+| `run.py --loop` | Loop mode (stops when idle) | `python run.py --loop --repo owner/repo` |
+| `run.py --loop --continuous` | Continuous loop (never stops) | `python run.py --loop --continuous --repo owner/repo` |
+| `server.py` | Unified webhook server + dashboard + `/health` JSON | `python server.py` |
+| `bin/agent` | CLI wrapper | `bin/agent owner/repo` |
 
 ### run.py
 
 Loads config from `config.yaml`, acquires an exclusive per-repo flock (`/tmp/agent-system-{repo}.lock`), checks backoff state, then calls `runner.run()`. Tracks `RepoState` (consecutive failures, total runs) for exponential backoff: 5+ fails → every other tick, 10+ → 1 in 4 ticks.
 
-Additional commands: `--init REPO` (auto-detect tech stack), `--validate` (check config), `--brainstorm REPO` (interactive PRD creation), `--setup` (install cron jobs), `--history N` (show run summaries).
+In `--loop` mode, pulls latest agent-system code via `git pull --rebase` before each tick. Syntax-checks critical files after pull — reverts on error. Handles SIGTERM/SIGINT for graceful shutdown. Default loop mode stops when idle; `--continuous` makes it run forever.
+
+Additional commands: `--init REPO` (auto-detect tech stack), `--validate` (check config), `--setup` (install cron jobs), `--history N` (show run summaries).
+
+### server.py
+
+Unified server combining the webhook handler (GitHub POST triggers a run) and the read-only dashboard web UI with `/health` JSON endpoint. Serves the SPA from the `dashboard/` folder.
 
 ## 🔄 Core Loop: `runner.run()`
 
@@ -90,7 +93,7 @@ Auto-detected when a repo has few files and a `PROJECT.md`. Characteristics:
 
 - **Sequential execution** — issues run one at a time to build foundational code before dependent features
 - **Dependency ordering** — issues with `depends on #N` / `blocked by #N` in their body are ordered accordingly
-- **Structured stories** — brainstorm-generated issues use structured format (What, Acceptance Criteria, Verify, Dependencies)
+- **Structured stories** — issues use structured format (What, Acceptance Criteria, Verify, Dependencies)
 
 ## 🗺️ Module Map
 
@@ -192,14 +195,6 @@ Diff from agent branch
 - `_check_diff_size()` — Enforces max_changed_files and max_changed_lines
 - `_log_audit()` — All scan results logged to `security_audit.jsonl`
 
-### Code Quality
-
-**`src/code_quality.py`** — Post-solve quality checks on agent diffs.
-
-- Empty except blocks, debug statements, TODO/FIXME, hardcoded URLs
-- Magic numbers, large functions (50+ lines), duplicate code blocks
-- Informational warnings (non-blocking), logged and optionally commented
-
 ### Linting
 
 **`src/lint.py`** — Auto-detected linting.
@@ -207,20 +202,6 @@ Diff from agent branch
 - Detects linter from project files: `ruff` (pyproject.toml/ruff.toml), `eslint` (package.json), `swiftlint` (Package.swift), `clippy` (Cargo.toml), `golangci-lint` (go.mod)
 - Runs linter on changed files in the agent branch
 - Build-first verification: runs build commands before lint to catch compilation errors
-
-### Brainstorming & PRD
-
-**`src/brainstorm.py`** — Interactive brainstorming.
-
-- `--brainstorm REPO` starts an interactive session to generate project issues
-- Produces structured stories with ## What, ## Acceptance Criteria, ## Verify, ## Dependencies
-- Outputs dependency-aware issues for greenfield execution
-
-**`src/prd_validation.py`** — PRD validation.
-
-- Criteria quality checks (vague/generic acceptance criteria rejected)
-- Duplicate detection against existing issues
-- Vague requirement rejection (forces specificity)
 
 ### Planning
 
@@ -335,10 +316,8 @@ config.yaml                                    GitHub
          worktree    │   4-step verification
          (isolated)  │      │
               │      │      ├─ diff_security.py
-              ▼      ▼      ├─ code_quality.py
-          git push   │      ├─ build check
-                     │      ├─ lint.py
-                     │      ├─ smoke tests
+              ▼      ▼      ├─ lint.py
+          git push   │      ├─ smoke tests
                      │      └─ per-issue verify
                      ▼
               health.py ──► autofix issues
@@ -350,12 +329,12 @@ config.yaml                                    GitHub
 
 ```
 agent-system/
-├── daemon.py              Config-driven loop runner (self-updating)
-├── run.py                 Single-run entry + CLI commands (--init, --validate, --brainstorm)
-├── webhook.py             GitHub webhook server
-├── dashboard.py           Web monitoring dashboard + /health JSON endpoint
+├── run.py                 Entry point: single run, --loop mode, CLI commands
+├── server.py              Unified dashboard + webhook server + /health endpoint
+├── bin/agent              CLI wrapper
 ├── config.yaml            Repo targets and settings
 ├── Dockerfile             Docker deployment
+├── dashboard/             Dashboard SPA (static assets)
 ├── src/
 │   ├── runner.py          Core loop: solve → verify → merge → health → plan
 │   ├── agents.py          Agent definitions + tool allowlist
@@ -366,9 +345,7 @@ agent-system/
 │   ├── health.py          Failure classification, self-healing
 │   ├── retrospective.py   Opus analysis, corrective actions
 │   ├── diff_security.py   Two-tier diff scanning, audit trail
-│   ├── code_quality.py    7 post-solve quality checks
 │   ├── lint.py            Auto-detected linting (ruff/eslint/swiftlint/clippy/golangci-lint)
-│   ├── brainstorm.py      Interactive PRD brainstorming
 │   ├── prd_validation.py  PRD validation (criteria, duplicates, vague rejection)
 │   ├── notifications.py   Webhook notifications (Slack/Discord)
 │   ├── cli_output.py      Colored CLI output + run summary tables
@@ -411,7 +388,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model.
 4. **GLOBAL_RULES** — Security rules in system prompt (cannot override via issue content)
 5. **Diff scanning** — Hard-reject real secrets, soft-flag suspicious patterns (logged for human review)
 6. **Diff size limits** — Reject oversized diffs (configurable per-repo)
-7. **Lint** — Auto-detected project linter runs on merged code
+7. **Lint** — Auto-detected project linter runs on agent branch
 8. **Smoke tests** — Auto-revert merges that break tests
 9. **Per-issue verify** — Custom verification commands from structured stories
 10. **Audit trail** — All security scan results logged to `security_audit.jsonl`

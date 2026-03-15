@@ -4,19 +4,7 @@ How agent-system turns a vague idea into merged, verified code.
 
 ---
 
-## 1. Brainstorm
-
-```bash
-python run.py --brainstorm owner/repo
-```
-
-An interactive session that explores the project idea, asks clarifying questions, and produces a `PROJECT.md`. This file captures goals, constraints, milestones, and a rough breakdown of work.
-
-**Output:** `PROJECT.md` in the repo root.
-
----
-
-## 2. Plan
+## 1. Plan
 
 The planner reads `PROJECT.md` (and any existing code) and creates GitHub issues. Each issue includes:
 
@@ -29,7 +17,12 @@ Issues are sized to be completable in a single PR. Large features get split acro
 
 ---
 
-## 3. Solve
+## 2. Solve
+
+Two solve flows depending on config:
+
+- **`_solve_auto_merge`** (auto_merge=true) — parallel solving with backfill, multiple issues per tick
+- **`_solve_pr_mode`** (auto_merge=false) — single issue per tick, one open PR at a time
 
 For each issue, an agent:
 
@@ -42,26 +35,26 @@ The agent works entirely inside the worktree and has no access to other in-fligh
 
 ---
 
-## 4. Verify
+## 3. Verify
 
-Every PR passes through a sequential verification pipeline before it can merge:
+Every solution passes through a 4-step verification pipeline before it can merge:
 
 ```
-build  ->  lint  ->  test  ->  verify_cmd
+diff security  ->  lint  ->  smoke tests  ->  per-issue verify
 ```
 
 | Stage | What it does | Failure action |
 |-------|-------------|----------------|
-| **Build** | Compile or install dependencies | Agent retries with fix |
-| **Lint** | Static analysis, formatting | Agent auto-fixes and re-runs |
-| **Test** | Full test suite | Agent debugs, patches, retries |
-| **Verify** | Custom command from config | Agent retries with fix |
+| **Diff security** | Hard reject secrets (AWS keys, private keys, tokens) | Branch blocked immediately |
+| **Lint** | Auto-detected (ruff/eslint/swiftlint/clippy/golangci-lint) | Auto-revert |
+| **Smoke tests** | Auto-detected test runner (pytest/npm/cargo/go/swift/playwright) | Auto-revert |
+| **Per-issue verify** | Custom commands from issue `## Verify` section | Auto-revert |
 
-The agent gets up to `max_retries` attempts (default: 3) to pass all stages. If it cannot, the issue is labeled `agent:failed` for human review.
+If verification fails, the issue is labeled for retry or abandoned after repeated failures.
 
 ---
 
-## 5. Merge
+## 4. Merge
 
 Once verification passes:
 
@@ -71,9 +64,9 @@ Once verification passes:
 
 ---
 
-## 6. Iterate
+## 5. Iterate
 
-At the start of every daemon tick, the planner re-evaluates:
+At the start of every loop tick, the planner re-evaluates:
 
 - Which issues are done, failed, or blocked
 - Whether the plan still makes sense given the current state of the code
@@ -83,7 +76,7 @@ This means the system adapts to reality — if an early PR changes the architect
 
 ---
 
-## 7. Self-Heal
+## 6. Self-Heal
 
 When something goes wrong, the system runs a retrospective:
 
@@ -99,7 +92,7 @@ Failed issues that get auto-diagnosed are labeled `agent:replan` and picked up i
 ## 🗺️ Lifecycle at a Glance
 
 ```
-brainstorm -> PROJECT.md
+PROJECT.md (manual or existing)
                 |
                 v
             plan issues

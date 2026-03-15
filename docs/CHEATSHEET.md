@@ -13,23 +13,14 @@ Quick reference for daily use.
 | `owner/repo` | Target repository (required) |
 | `--init` | Auto-detect stack and write config |
 | `--dry-run` | Full pipeline, no pushes or PRs |
-| `--brainstorm` | Interactive brainstorm, outputs PROJECT.md |
+| `--loop` | Loop mode (stops when idle) |
+| `--continuous` | Never stop (use with `--loop`) |
 | `--issue N` | Process a single issue by number |
 | `--history N` | Show last N runs |
 | `--revert N` | Revert PR number N |
 | `--verbose` | Debug-level console output |
 
-### daemon.py
-
-| Flag | Description |
-|------|-------------|
-| `--repo owner/repo` | Target repository (required) |
-| `--interval N` | Seconds between ticks (default: 300, 0 = continuous) |
-| `--max-issues N` | Cap issues processed per tick (default: 5) |
-| `--label LABEL` | Only process issues with this label |
-| `--port N` | Health/dashboard port (default: 8080) |
-
-### dashboard.py
+### server.py
 
 | Flag | Description |
 |------|-------------|
@@ -76,7 +67,7 @@ auto_revert: true           # revert PR on post-merge failure (default: true)
 
 ```
 logs/
-  daemon.log           # daemon lifecycle events
+  run.log              # loop lifecycle events
   run-<timestamp>.log  # per-run output
   issues/
     <issue-number>/
@@ -104,8 +95,8 @@ Each merge goes through these stages sequentially. A failure at any stage auto-r
 ## 🐛 Useful Debugging Commands
 
 ```bash
-# Tail the daemon log live
-tail -f logs/daemon.log
+# Tail the loop log live
+tail -f logs/run.log
 
 # Show the plan generated for issue 42
 cat logs/issues/42/plan.md
@@ -113,7 +104,7 @@ cat logs/issues/42/plan.md
 # Re-run a single issue with verbose output
 python run.py owner/repo --issue 42 --verbose
 
-# Check what the daemon would do without acting
+# Check what the loop would do without acting
 python run.py owner/repo --dry-run --verbose
 
 # List all worktrees the system created
@@ -122,7 +113,7 @@ git -C repos/owner/repo worktree list
 # Clean up stale worktrees
 git -C repos/owner/repo worktree prune
 
-# Check daemon health
+# Check server health
 curl -s http://localhost:8080/health | python -m json.tool
 
 # View recent PR activity from the bot
