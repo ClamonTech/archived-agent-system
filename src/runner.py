@@ -569,8 +569,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
             logger.info(f"  [retro tuning] sequencing: keeping #{keep['number']}, "
                         f"deferring {to_remove}")
 
-    # PR mode: one PR at a time. Close excess, wait for the one remaining.
+    # PR mode: one issue at a time — cap batch to 1
     if not auto_merge and not dry_run:
+        to_solve = to_solve[:1]
         pending_prs = [i for i in all_issues if LABEL_REVIEW in get_label_names(i)]
         if len(pending_prs) > 1:
             # Keep the highest priority one, close the rest
