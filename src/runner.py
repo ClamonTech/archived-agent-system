@@ -516,15 +516,18 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         logger.info("🌱 Greenfield repo detected — switching to sequential mode")
         max_parallel = 1
 
-    # Soft time limit: don't START new issues after max_tick_duration,
-    # but let running agents finish naturally.
-    # Estimate initial batch size from soft limit
-    _elapsed = time.time() - start
-    _remaining = max_tick_duration - _elapsed
-    _time_batch = max(1, int(_remaining / max(agent_timeout, 60))) if _remaining > agent_timeout else 1
-    _effective_batch = _time_batch * max_parallel
-    if issues_per_tick > 0:
-        _effective_batch = min(_effective_batch, issues_per_tick)
+    # Batch size: how many issues to pick up this tick
+    if not auto_merge:
+        # PR mode: always one at a time
+        _effective_batch = 1
+    else:
+        # Auto-merge: estimate from remaining time
+        _elapsed = time.time() - start
+        _remaining = max_tick_duration - _elapsed
+        _time_batch = max(1, int(_remaining / max(agent_timeout, 60))) if _remaining > agent_timeout else 1
+        _effective_batch = _time_batch * max_parallel
+        if issues_per_tick > 0:
+            _effective_batch = min(_effective_batch, issues_per_tick)
 
     _prune_stale_remote_branches(repo_dir, default_branch, repo)
 
@@ -569,26 +572,9 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
             logger.info(f"  [retro tuning] sequencing: keeping #{keep['number']}, "
                         f"deferring {to_remove}")
 
-    # PR mode: one issue at a time — cap batch to 1
+    # PR mode: wait for current PR to be reviewed before starting new work
     if not auto_merge and not dry_run:
-        to_solve = to_solve[:1]
         pending_prs = [i for i in all_issues if LABEL_REVIEW in get_label_names(i)]
-        if len(pending_prs) > 1:
-            # Keep the highest priority one, close the rest
-            pending_sorted = _sort_by_priority(pending_prs)
-            keep = pending_sorted[0]
-            for excess in pending_sorted[1:]:
-                number = excess["number"]
-                logger.info(f"  [pr mode] closing excess PR for #{number} — only one PR at a time")
-                try:
-                    # Find and close the PR, delete its branch
-                    pr_raw = gh.gh(f"pr list --repo {repo} --state open --head issue-{number}/ --json number --limit 5")
-                    for pr in json.loads(pr_raw) if pr_raw else []:
-                        gh.gh(f"pr close {pr['number']} --repo {repo} --delete-branch")
-                except (RuntimeError, json.JSONDecodeError):
-                    pass
-                gh.remove_label(repo, number, LABEL_REVIEW)
-            pending_prs = [keep]
         if pending_prs:
             logger.info(f"  [pr mode] PR for #{pending_prs[0]['number']} awaiting review — not starting new work")
             to_solve = []
