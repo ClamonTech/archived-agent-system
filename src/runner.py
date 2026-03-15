@@ -256,17 +256,18 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
         gh.remove_label(repo, number, LABEL_IN_PROGRESS)
 
 
-def _sweep_pr_status(repo: str):
-    """For needs-review issues, check PR state and update labels."""
+def _sweep_pr_status(repo: str) -> bool:
+    """For needs-review issues, check PR state and update labels.
+    Returns True if any PRs were merged (triggers rebase of remaining PRs)."""
     issues = gh.list_open_issues(repo, label=LABEL_REVIEW)
     if not issues:
-        return
+        return False
 
     try:
         raw = gh.gh(f"pr list --repo {repo} --state all --json number,state,headRefName --limit 500")
         all_prs = json.loads(raw) if raw else []
     except (RuntimeError, json.JSONDecodeError):
-        return
+        return False
 
     pr_by_issue: dict[int, dict] = {}
     for pr in all_prs:
@@ -274,6 +275,8 @@ def _sweep_pr_status(repo: str):
         m = re.match(r'^issue-(\d+)/', branch)
         if m:
             pr_by_issue[int(m.group(1))] = pr
+
+    any_merged = False
 
     for issue in issues:
         number = issue["number"]
@@ -304,6 +307,7 @@ def _sweep_pr_status(repo: str):
             gh.remove_label(repo, number, LABEL_REVIEW)
             gh.add_label(repo, number, LABEL_DONE)
             gh.close_issue(repo, number)
+            any_merged = True
         elif state == "CLOSED":
             logger.info(f"  [pr-sweep] #{number}: PR closed (unmerged) → resetting for retry")
             try:
@@ -311,6 +315,77 @@ def _sweep_pr_status(repo: str):
             except Exception:
                 pass
             gh.remove_label(repo, number, LABEL_REVIEW)
+
+    return any_merged
+
+
+def _rebase_open_prs(repo: str, repo_dir: Path, default_branch: str):
+    """Rebase open PR branches onto latest main after a PR was merged.
+    If rebase conflicts, delete the branch/PR and reset the issue for re-solve."""
+    try:
+        raw = gh.gh(f"pr list --repo {repo} --state open --json number,headRefName --limit 50")
+        open_prs = json.loads(raw) if raw else []
+    except (RuntimeError, json.JSONDecodeError):
+        return
+
+    pr_branches = [(pr["number"], pr["headRefName"]) for pr in open_prs
+                   if pr.get("headRefName", "").startswith("issue-")]
+    if not pr_branches:
+        return
+
+    _git(f"checkout {default_branch}", repo_dir)
+    _git(f"pull origin {default_branch}", repo_dir)
+
+    rebased = 0
+    for pr_number, branch in pr_branches:
+        try:
+            _git(f"fetch origin {branch}", repo_dir)
+            _git(f"checkout {branch}", repo_dir)
+            result = subprocess.run(
+                ["git", "rebase", f"origin/{default_branch}"],
+                cwd=str(repo_dir), capture_output=True, text=True, timeout=30,
+            )
+            if result.returncode == 0:
+                _git(f"push origin {branch} --force-with-lease", repo_dir)
+                rebased += 1
+                logger.info(f"  [rebase] PR #{pr_number} ({branch}): rebased successfully")
+            else:
+                # Conflict — can't rebase, need to re-solve
+                subprocess.run(["git", "rebase", "--abort"],
+                               cwd=str(repo_dir), capture_output=True, timeout=10)
+                logger.warning(f"  [rebase] PR #{pr_number} ({branch}): conflict — closing PR for re-solve")
+                try:
+                    gh.gh(f"pr close {pr_number} --repo {repo} --delete-branch")
+                except RuntimeError:
+                    try:
+                        _git(f"push origin --delete {branch}", repo_dir)
+                    except RuntimeError:
+                        pass
+                # Extract issue number from branch and reset for retry
+                m = re.match(r'^issue-(\d+)/', branch)
+                if m:
+                    issue_number = int(m.group(1))
+                    gh.remove_label(repo, issue_number, LABEL_REVIEW)
+                    try:
+                        gh.comment(repo, issue_number,
+                            "## 🤖 Agent\n\n🔄 PR had merge conflicts after upstream changes — will re-solve from latest main.")
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.warning(f"  [rebase] PR #{pr_number} ({branch}): error — {e}")
+            try:
+                subprocess.run(["git", "rebase", "--abort"],
+                               cwd=str(repo_dir), capture_output=True, timeout=10)
+            except Exception:
+                pass
+        finally:
+            try:
+                _git(f"checkout {default_branch}", repo_dir)
+            except RuntimeError:
+                pass
+
+    if rebased:
+        logger.info(f"  [rebase] {rebased}/{len(pr_branches)} PRs rebased onto {default_branch}")
 
 
 # ── Main run loop ────────────────────────────────────────────────────────────
@@ -407,7 +482,11 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     _unstick_stale_issues(repo, stale_timeout)
 
     # Check PR status for needs-review issues and update labels
-    _sweep_pr_status(repo)
+    any_merged = _sweep_pr_status(repo)
+
+    # If PRs were merged by a human, rebase remaining open PRs onto new main
+    if any_merged and not auto_merge:
+        _rebase_open_prs(repo, repo_dir, default_branch)
 
     # Fetch open PRs once for the whole tick (used by agents + planner)
     open_prs = gh.list_prs(repo)
