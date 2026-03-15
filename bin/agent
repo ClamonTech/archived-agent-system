@@ -12,8 +12,8 @@ _usage() {
 
 Commands:
   run REPO [flags]          Run a single tick for a repo
-  start REPO [flags]        Start the loop (periodic)
-  start REPO --now          Continuous mode (no delay between ticks)
+  start REPO [flags]        Start loop (stops when idle)
+  start REPO --continuous   Start loop (never stops)
   init REPO                 Auto-detect tech stack, generate config entry
   validate                  Validate config.yaml
   history [N]               Show last N run summaries (default: 10)
@@ -22,6 +22,8 @@ Commands:
   dry-run REPO              Preview what would happen without running agents
 
 Flags (for run/start):
+  --interval N              Seconds between ticks (default: 60)
+  --continuous              Never stop, keep looping even when idle
   --max-parallel N          Max concurrent agents
   --agent-timeout N         Seconds per agent (default: 600)
   --max-tick-duration N     Soft time limit per tick (default: 1800)
@@ -29,7 +31,8 @@ Flags (for run/start):
   --config PATH             Path to config.yaml
 
 Examples:
-  agent start owner/my-app --now
+  agent start owner/my-app
+  agent start owner/my-app --continuous
   agent run owner/my-app --dry-run
   agent history 5
 EOF
@@ -48,15 +51,7 @@ case "$CMD" in
         python3 run.py "$@"
         ;;
     start)
-        ARGS=("--loop")
-        for arg in "$@"; do
-            if [ "$arg" = "--now" ]; then
-                ARGS+=("--interval" "0")
-            else
-                ARGS+=("$arg")
-            fi
-        done
-        python3 run.py "${ARGS[@]}"
+        python3 run.py --loop "$@"
         ;;
     init)
         python3 run.py --init "$@"

@@ -234,8 +234,9 @@ def main():
     parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
     parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this, running agents finish (default: 1800s)")
-    parser.add_argument("--loop", action="store_true", help="Run in daemon loop mode (repeats ticks)")
-    parser.add_argument("--interval", type=int, help="Seconds between ticks in loop mode (default: config or 900, 0 = continuous)")
+    parser.add_argument("--loop", action="store_true", help="Run in daemon loop mode (repeats ticks, stops when idle)")
+    parser.add_argument("--interval", type=int, help="Seconds between ticks in loop mode (default: config or 60)")
+    parser.add_argument("--continuous", action="store_true", help="Never stop — keep looping even when idle (use with --loop)")
     args = parser.parse_args()
 
     os.makedirs("logs", exist_ok=True)
@@ -354,8 +355,8 @@ def main():
 
     interval_s = args.interval
     if interval_s is None:
-        interval_s = repo_cfg.get("interval", 900)
-    continuous = interval_s == 0
+        interval_s = repo_cfg.get("interval", 60)
+    continuous = getattr(args, "continuous", False)
 
     _stop = threading.Event()
 
@@ -366,8 +367,8 @@ def main():
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    mode = "continuous" if continuous else f"every {interval_s}s ({interval_s // 60}min)"
-    print(f"\n🔁 Loop started — {mode}")
+    stop_mode = "continuous (never stops)" if continuous else "stop when idle"
+    print(f"\n🔁 Loop started — every {interval_s}s, {stop_mode}")
 
     _FILES_TO_CHECK = ["run.py", "src/runner.py", "src/agents.py", "src/claude.py", "src/gh.py"]
     consecutive_idle = 0
@@ -432,26 +433,34 @@ def main():
             state.last_error = f"{now}: {type(e).__name__}: {str(e)[:200]}"
             _save_state(args.repo, state)
             logger.error(f"💥 Tick {tick} failed: {e}")
-            if state.consecutive_failures >= 3 and continuous:
-                logger.error("🛑 3 consecutive failures in continuous mode, stopping.")
+            if state.consecutive_failures >= 3:
+                logger.error("🛑 3 consecutive failures, stopping.")
                 break
 
         if _stop.is_set():
             break
 
-        if continuous:
+        # Decide how long to wait before next tick
+        if not continuous:
             try:
                 from src import gh as _gh
                 from src.state import ALL_STATUS_LABELS as _als, get_label_names as _gln
+                from src.state import LABEL_REVIEW as _lr
                 issues = _gh.list_open_issues(args.repo)
                 unsolved = [i for i in issues if not _gln(i) & _als]
-                if not unsolved:
-                    logger.info("🏁 No unsolved issues remain. Done.")
+                pending_review = [i for i in issues if _lr in _gln(i)]
+                if not unsolved and not pending_review:
+                    logger.info("🏁 No unsolved issues and no pending PRs. Done.")
                     break
+                if not unsolved and pending_review:
+                    wait = max(interval_s, 60)
+                    logger.info(f"  ⏳ {len(pending_review)} PR(s) awaiting review — checking again in {wait}s")
+                    _stop.wait(wait)
+                    continue
             except Exception:
                 pass
-        else:
-            _stop.wait(interval_s)
+
+        _stop.wait(interval_s)
 
     print("⏹ Loop stopped.")
 
