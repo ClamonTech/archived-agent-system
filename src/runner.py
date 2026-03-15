@@ -261,12 +261,8 @@ def _unstick_stale_issues(repo: str, stale_timeout: int = 900):
 
 
 def _sweep_pr_status(repo: str) -> bool:
-    """For needs-review issues, check PR state and update labels.
+    """Check PR states, fix label inconsistencies, close duplicates.
     Returns True if any PRs were merged (triggers rebase of remaining PRs)."""
-    issues = gh.list_open_issues(repo, label=LABEL_REVIEW)
-    if not issues:
-        return False
-
     try:
         raw = gh.gh(f"pr list --repo {repo} --state all --json number,state,headRefName --limit 500")
         all_prs = json.loads(raw) if raw else []
@@ -300,7 +296,22 @@ def _sweep_pr_status(repo: str) -> bool:
 
     any_merged = False
 
-    for issue in issues:
+    all_open = gh.list_open_issues(repo)
+
+    # Fix label inconsistencies: open PR but missing needs-review
+    for issue in all_open:
+        number = issue["number"]
+        labels = get_label_names(issue)
+        pr = pr_by_issue.get(number)
+        if pr and pr.get("state", "").upper() == "OPEN" and LABEL_REVIEW not in labels:
+            logger.info(f"  [pr-sweep] #{number}: has open PR but missing needs-review → fixing")
+            gh.add_label(repo, number, LABEL_REVIEW)
+            if LABEL_IN_PROGRESS in labels:
+                gh.remove_label(repo, number, LABEL_IN_PROGRESS)
+
+    # Process issues that have needs-review label
+    review_issues = [i for i in all_open if LABEL_REVIEW in get_label_names(i)]
+    for issue in review_issues:
         number = issue["number"]
         pr = pr_by_issue.get(number)
         if not pr:
@@ -456,6 +467,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
     run_outcomes: list[dict] = []
     planned_issues: list[dict] = []
     reverted_count = 0
+    _pr_branches_for_reuse.clear()
 
     _limits = limits or {}
     _max_retries = _limits.get("max_retries", MAX_RETRIES)

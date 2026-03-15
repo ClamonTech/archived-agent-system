@@ -1023,15 +1023,19 @@ def test_sweep_pr_status_open_pr_ignored():
     mock_add.assert_not_called()
 
 
-def test_sweep_pr_status_no_issues_skips_pr_fetch():
-    """When no needs-review issues exist, the PR list is never fetched."""
+def test_sweep_pr_status_no_prs_is_noop():
+    """When no PRs exist, nothing changes."""
+    prs_json = _json_mod.dumps([])
     with (
+        patch("src.runner.gh.gh", return_value=prs_json),
         patch("src.runner.gh.list_open_issues", return_value=[]),
-        patch("src.runner.gh.gh") as mock_gh,
+        patch("src.runner.gh.remove_label") as mock_remove,
+        patch("src.runner.gh.add_label") as mock_add,
     ):
         _sweep_pr_status("org/repo")
 
-    mock_gh.assert_not_called()
+    mock_remove.assert_not_called()
+    mock_add.assert_not_called()
 
 
 def test_sweep_pr_status_no_pr_found_resets_to_todo():
@@ -1045,6 +1049,8 @@ def test_sweep_pr_status_no_pr_found_resets_to_todo():
     def gh_side_effect(args, **kwargs):
         if "matching-refs" in args:
             return refs_json
+        if "pr list" in args:
+            return prs_json
         return prs_json
 
     with (
