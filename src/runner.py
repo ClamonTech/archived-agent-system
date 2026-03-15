@@ -330,15 +330,17 @@ def _sweep_pr_status(repo: str) -> bool:
                 continue
             if not comments:
                 continue
-            # Find last bot comment and last human comment
+            # Find last bot comment and last human comment.
+            # Bot comments always start with "## 🤖" — this is the only
+            # reliable signal since bot and human share the same GitHub account.
             last_bot_ts = ""
             last_human_ts = ""
             for c in comments:
                 body = c.get("body", "")
                 ts = c.get("created_at", "")
-                if "🤖" in body:
+                if body.startswith("## 🤖"):
                     last_bot_ts = max(last_bot_ts, ts)
-                else:
+                elif body.strip():
                     last_human_ts = max(last_human_ts, ts)
             # If human commented after the bot's last message, they want changes
             if last_human_ts and last_human_ts > last_bot_ts:
