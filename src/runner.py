@@ -454,6 +454,209 @@ def _rebase_open_prs(repo: str, repo_dir: Path, default_branch: str):
         logger.info(f"  [rebase] {rebased}/{len(pr_branches)} PRs rebased onto {default_branch}")
 
 
+# ── Solve flows ──────────────────────────────────────────────────────────────
+
+def _mark_in_progress(repo: str, issue: dict):
+    gh.add_label(repo, issue["number"], LABEL_IN_PROGRESS)
+    with _active_issues_lock:
+        _active_issues.add(issue["number"])
+
+
+def _clear_in_progress(repo: str, issue: dict):
+    gh.remove_label(repo, issue["number"], LABEL_IN_PROGRESS)
+    with _active_issues_lock:
+        _active_issues.discard(issue["number"])
+
+
+def _record_outcome(issue: dict, outcome: str, run_outcomes: list[dict],
+                     reason: str = "", **extra):
+    entry: dict = {"number": issue["number"], "title": issue["title"], "outcome": outcome}
+    if reason:
+        entry["reason"] = reason
+    if outcome == "failed":
+        entry["labels"] = [l["name"] for l in issue.get("labels", [])]
+    entry.update(extra)
+    run_outcomes.append(entry)
+
+
+def _solve_pr_mode(repo, issue, repo_dir, model, agent_timeout, default_branch,
+                   open_prs, rules, max_retries, max_agent_timeout, run_outcomes):
+    """PR mode: solve one issue, create one PR, done."""
+    logger.info(f"Processing 1 issues")
+    _mark_in_progress(repo, issue)
+    reuse = _pr_branches_for_reuse.pop(issue["number"], "")
+
+    try:
+        result = process_issue(
+            repo, issue, repo_dir, False, model, agent_timeout,
+            default_branch, open_prs=open_prs, rules=rules,
+            max_retries=max_retries, max_agent_timeout=max_agent_timeout,
+            reuse_branch=reuse,
+        )
+        if isinstance(result, str):
+            _record_outcome(issue, result, run_outcomes)
+            print_issue_skipped(issue["number"], issue["title"], result)
+        elif result is None:
+            _record_outcome(issue, "failed", run_outcomes, reason="agent failed")
+            print_issue_failed(issue["number"], issue["title"], "agent failed")
+        else:
+            # Shouldn't happen in PR mode (process_issue returns str, not tuple)
+            _record_outcome(issue, "pr-created", run_outcomes)
+            print_issue_skipped(issue["number"], issue["title"], "pr-created")
+    except Exception as e:
+        logger.error(f"Unexpected error: {e}")
+        _record_outcome(issue, "failed", run_outcomes, reason=str(e))
+        print_issue_failed(issue["number"], issue["title"], str(e))
+    finally:
+        _clear_in_progress(repo, issue)
+
+
+def _solve_auto_merge(repo, to_solve, repo_dir, model, agent_timeout, default_branch,
+                      open_prs, rules, max_retries, max_agent_timeout,
+                      max_changed_files, max_changed_lines, smoke_test_timeout,
+                      run_outcomes, reverted_count, start, max_tick_duration,
+                      budget_usd_per_tick, issues_per_tick, max_parallel,
+                      skip_labels, _skip, _sequenced):
+    """Auto-merge mode: parallel solve, merge-as-you-go, backfill."""
+    logger.info(f"Processing {len(to_solve)} issues")
+
+    def _try_merge(issue, branch, agent_result, effective_timeout=None, usage=None):
+        nonlocal reverted_count
+        eff_timeout = effective_timeout or agent_timeout
+        number = issue["number"]
+        try:
+            version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model,
+                                   eff_timeout, default_branch, rules=rules,
+                                   max_changed_files=max_changed_files,
+                                   max_changed_lines=max_changed_lines,
+                                   smoke_test_timeout=smoke_test_timeout)
+            entry: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
+            if version:
+                entry["version"] = version
+            if usage:
+                entry.update({k: usage[k] for k in ("input_tokens", "output_tokens", "cost_usd") if k in usage})
+            run_outcomes.append(entry)
+            return True
+        except DiffSuspicious as e:
+            logger.warning(f"  [suspicious diff] #{number}: {e} — abandoning")
+            try:
+                gh.comment(repo, number,
+                    f"## 🤖 Agent\n\n⚠️ Suspicious content in diff — abandoned.\n```\n{e}\n```")
+            except Exception:
+                pass
+            gh.add_label(repo, number, LABEL_ABANDONED)
+            _record_outcome(issue, "failed", run_outcomes, reason=str(e))
+        except Exception as e:
+            failures = _count_failures(repo, number) + 1
+            logger.error(f"  [merge error] #{number}: {e}")
+            try:
+                gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Merge failed: {e}")
+            except Exception:
+                pass
+            if failures >= max_retries:
+                gh.add_label(repo, number, LABEL_ABANDONED)
+                try:
+                    _analyze_abandoned_issue(repo, number, issue["title"])
+                except Exception:
+                    pass
+            else:
+                gh.add_label(repo, number, LABEL_RETRY)
+            _record_outcome(issue, "failed", run_outcomes, reason=str(e))
+            if "reverted" in str(e).lower() or "smoke test" in str(e).lower():
+                reverted_count += 1
+        finally:
+            _clear_in_progress(repo, issue)
+        return False
+
+    for i in to_solve:
+        _mark_in_progress(repo, i)
+
+    submitted_numbers: set[int] = {i["number"] for i in to_solve}
+    total_submitted = len(to_solve)
+
+    with ThreadPoolExecutor(max_workers=max_parallel) as pool:
+        futs = {}
+        for i in to_solve:
+            f = pool.submit(
+                process_issue, repo, i, repo_dir, True, model,
+                agent_timeout, default_branch, open_prs=open_prs, rules=rules,
+                max_retries=max_retries, max_agent_timeout=max_agent_timeout,
+            )
+            futs[f] = i
+
+        while futs:
+            f = next(as_completed(futs))
+            issue = futs.pop(f)
+            try:
+                solved = f.result()
+                if isinstance(solved, tuple):
+                    branch, agent_result, eff_timeout, usage = solved
+                    if _try_merge(issue, branch, agent_result, eff_timeout, usage):
+                        print_issue_solved(issue["number"], issue["title"])
+                    else:
+                        print_issue_failed(issue["number"], issue["title"])
+                elif isinstance(solved, str):
+                    _clear_in_progress(repo, issue)
+                    _record_outcome(issue, solved, run_outcomes)
+                    print_issue_skipped(issue["number"], issue["title"], solved)
+                elif solved is None:
+                    _clear_in_progress(repo, issue)
+                    _record_outcome(issue, "failed", run_outcomes, reason="agent failed")
+                    print_issue_failed(issue["number"], issue["title"], "agent failed")
+            except Exception as e:
+                _clear_in_progress(repo, issue)
+                _record_outcome(issue, "failed", run_outcomes, reason=str(e))
+                print_issue_failed(issue["number"], issue["title"], str(e))
+
+            # Budget check
+            _tick_cost = sum(o.get("cost_usd", 0.0) for o in run_outcomes)
+            if budget_usd_per_tick is not None and _tick_cost >= budget_usd_per_tick:
+                if futs:
+                    logger.info(f"  [budget] ${_tick_cost:.4f} >= ${budget_usd_per_tick:.2f} — stopping")
+                continue
+
+            # Backfill
+            _tick_elapsed = time.time() - start
+            _tick_remaining = max_tick_duration - _tick_elapsed
+            _has_time = _tick_remaining > agent_timeout and _tick_elapsed < max_tick_duration
+            _under_cap = issues_per_tick == 0 or total_submitted < issues_per_tick
+            if _tick_elapsed >= max_tick_duration and futs:
+                logger.info(f"  [soft limit] {max_tick_duration}s — waiting for {len(futs)} agent(s)")
+            if _has_time and _under_cap:
+                try:
+                    fresh = gh.list_open_issues(repo)
+                    candidates = _sort_by_priority([
+                        i for i in fresh
+                        if not get_label_names(i) & skip_labels
+                        and i["number"] not in submitted_numbers
+                        and i["number"] not in _skip
+                    ])
+                    slots = min(
+                        max(1, int(_tick_remaining / max(agent_timeout, 60))),
+                        (issues_per_tick - total_submitted) if issues_per_tick > 0 else 999,
+                    )
+                    for new_issue in candidates[:slots]:
+                        if _sequenced and new_issue["number"] in _sequenced:
+                            active_seq = (submitted_numbers & _sequenced) - {
+                                futs[ff]["number"] for ff in futs if ff.done()
+                            }
+                            if active_seq:
+                                continue
+                        _mark_in_progress(repo, new_issue)
+                        new_f = pool.submit(
+                            process_issue, repo, new_issue, repo_dir, True,
+                            model, agent_timeout, default_branch, open_prs=open_prs,
+                            rules=rules, max_retries=max_retries,
+                            max_agent_timeout=max_agent_timeout,
+                        )
+                        futs[new_f] = new_issue
+                        submitted_numbers.add(new_issue["number"])
+                        total_submitted += 1
+                        logger.info(f"  [backfill] #{new_issue['number']}: {new_issue['title']}")
+                except Exception as e:
+                    logger.warning(f"  [backfill] failed: {e}")
+
+
 # ── Main run loop ────────────────────────────────────────────────────────────
 
 def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
@@ -622,183 +825,20 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         return
 
     if to_solve:
-        logger.info(f"Processing {len(to_solve)} issues")
+        if auto_merge:
+            _solve_auto_merge(
+                repo, to_solve, repo_dir, model, agent_timeout, default_branch,
+                open_prs, rules, _max_retries, max_agent_timeout, _max_changed_files,
+                _max_changed_lines, _smoke_test_timeout, run_outcomes, reverted_count,
+                start, max_tick_duration, budget_usd_per_tick, issues_per_tick,
+                max_parallel, skip_labels, _skip, _sequenced,
+            )
+        else:
+            _solve_pr_mode(
+                repo, to_solve[0], repo_dir, model, agent_timeout, default_branch,
+                open_prs, rules, _max_retries, max_agent_timeout, run_outcomes,
+            )
 
-        def _try_merge(issue, branch, agent_result, effective_timeout=None, usage=None):
-            """Attempt merge and record outcome. Returns True if merged.
-            Removes LABEL_IN_PROGRESS on completion (terminal labels set here)."""
-            eff_timeout = effective_timeout or agent_timeout
-            number = issue["number"]
-            try:
-                version = _merge_issue(repo, issue, branch, agent_result, repo_dir, model, eff_timeout, default_branch, rules=rules,
-                                       max_changed_files=_max_changed_files, max_changed_lines=_max_changed_lines,
-                                       smoke_test_timeout=_smoke_test_timeout)
-                outcome: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
-                if version:
-                    outcome["version"] = version
-                if usage:
-                    outcome.update({k: usage[k] for k in ("input_tokens", "output_tokens", "cost_usd") if k in usage})
-                run_outcomes.append(outcome)
-                return True
-            except DiffSuspicious as e:
-                logger.warning(f"  [suspicious diff] #{number}: {e} — abandoning immediately")
-                try:
-                    gh.comment(repo, number,
-                        f"## 🤖 Agent\n\n⚠️ Suspicious content detected in diff — abandoned.\n\n"
-                        f"```\n{e}\n```\n\n"
-                        f"Branch `{branch}` is available for manual inspection.")
-                except Exception:
-                    pass
-                gh.add_label(repo, number, LABEL_ABANDONED)
-                run_outcomes.append({"number": number, "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
-            except Exception as e:
-                failures = _count_failures(repo, number) + 1
-                logger.error(f"  [merge error] #{number}: {e}")
-                try:
-                    gh.comment(repo, number, f"## 🤖 Agent\n\n❌ Merge failed: {e}")
-                except Exception:
-                    pass
-                if failures >= _max_retries:
-                    gh.add_label(repo, number, LABEL_ABANDONED)
-                    logger.warning(f"  [abandoned] #{number} after {_max_retries} failures")
-                    try:
-                        _analyze_abandoned_issue(repo, number, issue["title"])
-                    except Exception as ae:
-                        logger.warning(f"  [post-abandon] analysis error for #{number}: {ae}")
-                else:
-                    gh.add_label(repo, number, LABEL_RETRY)
-                    logger.info(f"  [retry queued] #{number}")
-                run_outcomes.append({"number": number, "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
-                if "reverted" in str(e).lower() or "smoke test" in str(e).lower():
-                    nonlocal reverted_count
-                    reverted_count += 1
-            finally:
-                gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-                with _active_issues_lock:
-                    _active_issues.discard(number)
-            return False
-
-        # Mark all issues as in-progress before submitting to the pool.
-        for i in to_solve:
-            number = i["number"]
-            gh.add_label(repo, number, LABEL_IN_PROGRESS)
-            with _active_issues_lock:
-                _active_issues.add(number)
-
-        def _cleanup_issue(issue):
-            """Remove in-progress label and active tracking for non-merge paths."""
-            number = issue["number"]
-            gh.remove_label(repo, number, LABEL_IN_PROGRESS)
-            with _active_issues_lock:
-                _active_issues.discard(number)
-
-        # Merge-as-you-go with backfill: merge each result as agents complete,
-        # then check for new eligible issues to fill unused capacity.
-        submitted_numbers: set[int] = {i["number"] for i in to_solve}
-        total_submitted = len(to_solve)
-
-        with ThreadPoolExecutor(max_workers=max_parallel) as pool:
-            futs = {}
-            for i in to_solve:
-                _reuse = _pr_branches_for_reuse.pop(i["number"], "")
-                f = pool.submit(
-                    process_issue, repo, i, repo_dir, auto_merge, model,
-                    agent_timeout, default_branch, open_prs=open_prs, rules=rules,
-                    max_retries=_max_retries, max_agent_timeout=max_agent_timeout,
-                    reuse_branch=_reuse,
-                )
-                futs[f] = i
-
-            while futs:
-                completed_iter = as_completed(futs)
-                f = next(completed_iter)
-                issue = futs.pop(f)
-
-                try:
-                    solved = f.result()
-                    if isinstance(solved, tuple):
-                        branch, agent_result, eff_timeout, usage = solved
-                        if auto_merge:
-                            merged = _try_merge(issue, branch, agent_result, eff_timeout, usage)
-                            if merged:
-                                print_issue_solved(issue["number"], issue["title"])
-                            else:
-                                print_issue_failed(issue["number"], issue["title"])
-                        else:
-                            _cleanup_issue(issue)
-                            run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "pr-created"})
-                            print_issue_skipped(issue["number"], issue["title"], "pr-created")
-                    elif isinstance(solved, str):
-                        _cleanup_issue(issue)
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": solved})
-                        print_issue_skipped(issue["number"], issue["title"], solved)
-                    elif solved is None:
-                        _cleanup_issue(issue)
-                        run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": "agent failed — see issue comments for details", "labels": [l["name"] for l in issue.get("labels", [])]})
-                        print_issue_failed(issue["number"], issue["title"], "agent failed")
-                except Exception as e:
-                    _cleanup_issue(issue)
-                    logger.error(f"Unexpected error: {e}")
-                    run_outcomes.append({"number": issue["number"], "title": issue["title"], "outcome": "failed", "reason": str(e), "labels": [l["name"] for l in issue.get("labels", [])]})
-                    print_issue_failed(issue["number"], issue["title"], str(e))
-
-                # Budget check: stop submitting if per-tick budget is exhausted
-                _tick_cost = sum(o.get("cost_usd", 0.0) for o in run_outcomes)
-                if budget_usd_per_tick is not None and _tick_cost >= budget_usd_per_tick:
-                    if futs:
-                        logger.info(f"  [budget] ${_tick_cost:.4f} >= ${budget_usd_per_tick:.2f} — no more submissions this tick")
-                    continue
-
-                # Backfill: check soft limit before submitting new work
-                # (running agents are never cancelled by soft limit — they finish naturally)
-                _tick_elapsed = time.time() - start
-                _past_soft = _tick_elapsed >= max_tick_duration
-                _tick_remaining = max_tick_duration - _tick_elapsed
-                _has_time = _tick_remaining > agent_timeout and not _past_soft
-                _under_cap = issues_per_tick == 0 or total_submitted < issues_per_tick
-                if _past_soft and futs:
-                    logger.info(f"  [soft limit] {max_tick_duration}s elapsed — no new submissions, waiting for {len(futs)} running agent(s)")
-                if _has_time and _under_cap and auto_merge:
-                    try:
-                        fresh = gh.list_open_issues(repo)
-                        candidates = [
-                            i for i in fresh
-                            if not get_label_names(i) & skip_labels
-                            and i["number"] not in submitted_numbers
-                        ]
-                        if _skip:
-                            candidates = [i for i in candidates if i["number"] not in _skip]
-                        candidates = _sort_by_priority(candidates)
-
-                        # How many more can we fit?
-                        _time_slots = max(1, int(_tick_remaining / max(agent_timeout, 60)))
-                        slots = _time_slots
-                        if issues_per_tick > 0:
-                            slots = min(slots, issues_per_tick - total_submitted)
-                        for new_issue in candidates[:slots]:
-                            if _sequenced and new_issue["number"] in _sequenced:
-                                active_sequenced = (submitted_numbers & _sequenced) - {
-                                    futs[ff]["number"] for ff in futs if ff.done()
-                                }
-                                if active_sequenced:
-                                    continue
-                            gh.add_label(repo, new_issue["number"], LABEL_IN_PROGRESS)
-                            with _active_issues_lock:
-                                _active_issues.add(new_issue["number"])
-                            new_f = pool.submit(
-                                process_issue, repo, new_issue, repo_dir, auto_merge,
-                                model, agent_timeout, default_branch, open_prs=open_prs,
-                                rules=rules, max_retries=_max_retries,
-                                max_agent_timeout=max_agent_timeout,
-                            )
-                            futs[new_f] = new_issue
-                            submitted_numbers.add(new_issue["number"])
-                            total_submitted += 1
-                            logger.info(f"  [backfill] submitted #{new_issue['number']}: {new_issue['title']}")
-                    except Exception as e:
-                        logger.warning(f"  [backfill] failed to query new issues: {e}")
-
-        # Pull latest after all merges
         _git(f"checkout {default_branch}", repo_dir)
         _git(f"pull origin {default_branch}", repo_dir)
     else:
