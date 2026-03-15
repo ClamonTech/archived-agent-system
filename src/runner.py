@@ -274,11 +274,29 @@ def _sweep_pr_status(repo: str) -> bool:
         return False
 
     pr_by_issue: dict[int, dict] = {}
+    prs_per_issue: dict[int, list[dict]] = {}
     for pr in all_prs:
         branch = pr.get("headRefName", "")
         m = re.match(r'^issue-(\d+)/', branch)
         if m:
-            pr_by_issue[int(m.group(1))] = pr
+            issue_num = int(m.group(1))
+            pr_by_issue[issue_num] = pr
+            prs_per_issue.setdefault(issue_num, []).append(pr)
+
+    # Close duplicate open PRs (keep the newest one per issue)
+    for issue_num, prs in prs_per_issue.items():
+        open_prs = [p for p in prs if p.get("state", "").upper() == "OPEN"]
+        if len(open_prs) > 1:
+            # Keep the highest PR number (newest), close the rest
+            open_prs.sort(key=lambda p: p.get("number", 0))
+            for stale_pr in open_prs[:-1]:
+                pr_num = stale_pr["number"]
+                try:
+                    gh.gh(f"pr close {pr_num} --repo {repo} --delete-branch")
+                    logger.info(f"  [pr-sweep] closed duplicate PR #{pr_num} for issue #{issue_num}")
+                except RuntimeError:
+                    pass
+            pr_by_issue[issue_num] = open_prs[-1]
 
     any_merged = False
 
@@ -550,6 +568,13 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
             to_solve = [i for i in to_solve if i["number"] not in to_remove]
             logger.info(f"  [retro tuning] sequencing: keeping #{keep['number']}, "
                         f"deferring {to_remove}")
+
+    # PR mode: only solve one issue at a time — wait for previous PR to be merged
+    if not auto_merge and not dry_run:
+        pending_prs = [i for i in all_issues if LABEL_REVIEW in get_label_names(i)]
+        if pending_prs:
+            logger.info(f"  [pr mode] {len(pending_prs)} PR(s) awaiting review — not starting new work")
+            to_solve = []
 
     # Tiered circuit breaker
     if not dry_run:
