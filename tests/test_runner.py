@@ -1005,14 +1005,21 @@ def test_sweep_pr_status_merged_pr_adds_done():
     assert LABEL_DONE in add_calls
 
 
-def test_sweep_pr_status_open_pr_ignored():
-    """An OPEN PR does not change the issue labels."""
+def test_sweep_pr_status_open_pr_no_conflict_ignored():
+    """An OPEN PR without conflicts does not change the issue labels."""
     issue = _needs_review_issue(44)
     prs_json = _json_mod.dumps([{"number": 101, "state": "OPEN", "headRefName": "issue-44/wip"}])
+    mergeable_json = _json_mod.dumps({"mergeable": "MERGEABLE"})
+
+    def gh_side_effect(args, **kwargs):
+        if "pr view" in args:
+            return mergeable_json
+        return prs_json
 
     with (
         patch("src.runner.gh.list_open_issues", return_value=[issue]),
-        patch("src.runner.gh.gh", return_value=prs_json),
+        patch("src.runner.gh.gh", side_effect=gh_side_effect),
+        patch("src.runner.gh.get_pr_comments", return_value=[]),
         patch("src.runner.gh.remove_label") as mock_remove,
         patch("src.runner.gh.add_label") as mock_add,
         patch("src.runner.gh.comment"),

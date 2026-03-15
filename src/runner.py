@@ -352,8 +352,29 @@ def _sweep_pr_status(repo: str) -> bool:
                 pass
             gh.remove_label(repo, number, LABEL_REVIEW)
         elif state == "OPEN":
-            # Check for new human comments — if found, reset for re-solve
+            # Check if PR has merge conflicts — if so, close and re-solve
             pr_number = pr.get("number")
+            if pr_number:
+                try:
+                    pr_detail = gh.gh(f"pr view {pr_number} --repo {repo} --json mergeable")
+                    mergeable = json.loads(pr_detail).get("mergeable", "UNKNOWN")
+                    if mergeable == "CONFLICTING":
+                        logger.info(f"  [pr-sweep] #{number}: PR #{pr_number} has conflicts → closing for re-solve")
+                        try:
+                            gh.gh(f"pr close {pr_number} --repo {repo} --delete-branch")
+                        except RuntimeError:
+                            pass
+                        gh.remove_label(repo, number, LABEL_REVIEW)
+                        try:
+                            gh.comment(repo, number,
+                                "## 🤖 Agent\n\n🔄 PR had merge conflicts — will re-solve from latest main.")
+                        except Exception:
+                            pass
+                        continue
+                except (RuntimeError, json.JSONDecodeError):
+                    pass
+
+            # Check for new human comments — if found, reset for re-solve
             if not pr_number:
                 continue
             try:
