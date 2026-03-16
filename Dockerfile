@@ -3,12 +3,17 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 
-# System dependencies
+# System dependencies + Playwright/Chromium browser libs
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl wget ca-certificates gnupg lsb-release \
     build-essential pkg-config libssl-dev \
     python3 python3-pip python3-venv python3-dev \
     jq unzip openssh-client \
+    # Chromium headless dependencies (needed for Playwright in target repos)
+    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 \
+    libdbus-1-3 libdrm2 libgbm1 libgtk-3-0t64 libnspr4 libnss3 \
+    libpango-1.0-0 libx11-6 libxcomposite1 libxdamage1 libxext6 \
+    libxfixes3 libxrandr2 libxshmfence1 fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 # Node.js 20 via nodesource
