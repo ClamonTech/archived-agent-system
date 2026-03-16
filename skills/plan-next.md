@@ -43,6 +43,12 @@ Output a JSON object with two keys:
 - **Autofix issues**: before closing as "superseded" or "duplicate", verify the original task's goal was actually achieved — check the file tree for the expected output. A fix to a tangential error (e.g. JSON parsing) does NOT mean the original refactoring/feature was completed
 - **Abandoned parent issues**: if an issue was abandoned (`status:abandoned`) and its goal is NOT reflected in the file tree, it is NOT done — do not close follow-ups that target the same goal
 
+## Phase Awareness
+
+If the project has milestones/phases, ONLY create issues for the current phase.
+When the current phase's issues are all resolved (done/closed), note it as complete.
+Do not plan ahead to future milestones — the planner will advance phases automatically.
+
 ## Create rules
 
 - Only create issues that **directly advance** the PROJECT.md goal

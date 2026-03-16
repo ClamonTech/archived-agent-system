@@ -354,3 +354,53 @@ def test_build_issue_prompt_compact_pr_format():
             prompt = _build_issue_prompt("org/repo", issue, repo_dir, open_prs=open_prs)
 
     assert "PR #42: issue-42/fix-login (3 files: src/auth.py, src/login.py, tests/test_auth.py)" in prompt
+
+
+# ── Failure context accumulation in prompt ───────────────────────────────────
+
+def test_build_issue_prompt_stacks_failure_contexts():
+    """Retry prompt includes stacked failure contexts from all attempts."""
+    issue = {"number": 7, "title": "Add API", "body": "Add a REST API"}
+    failure_comments = [
+        {"body": "## 🤖 Agent\n\n❌ Failed (attempt 1/3)\n**Error type:** test_failure\n**Error:** smoke test failed"},
+        {"body": "## 🤖 Agent\n\n❌ Failed (attempt 2/3)\n**Error type:** test_failure\n**Error:** smoke test failed again"},
+    ]
+    with (
+        patch("src.prompts.gh.gh", return_value="[]"),
+        patch("src.prompts.gh.get_issue", return_value={
+            "comments": failure_comments,
+        }),
+        patch("src.prompts._read_lessons", return_value=""),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    assert "PREVIOUS ATTEMPTS FAILED (2 attempt(s))" in prompt
+    assert "### Attempt 1" in prompt
+    assert "### Attempt 2" in prompt
+    assert "STRUCTURAL ISSUE DETECTED" in prompt
+    assert "test_failure" in prompt
+    assert "RETRY ANALYSIS" in prompt
+
+
+def test_build_issue_prompt_no_pattern_for_diverse_errors():
+    """No structural issue flag when errors are different."""
+    issue = {"number": 8, "title": "Fix bug", "body": "Fix the bug"}
+    failure_comments = [
+        {"body": "## 🤖 Agent\n\n❌ Failed: timed out after 600s"},
+        {"body": "## 🤖 Agent\n\n❌ Failed: smoke test failed"},
+    ]
+    with (
+        patch("src.prompts.gh.gh", return_value="[]"),
+        patch("src.prompts.gh.get_issue", return_value={
+            "comments": failure_comments,
+        }),
+        patch("src.prompts._read_lessons", return_value=""),
+    ):
+        repo_dir = Path("/fake")
+        with patch("pathlib.Path.exists", return_value=False):
+            prompt = _build_issue_prompt("org/repo", issue, repo_dir)
+
+    assert "PREVIOUS ATTEMPTS FAILED (2 attempt(s))" in prompt
+    assert "STRUCTURAL ISSUE DETECTED" not in prompt

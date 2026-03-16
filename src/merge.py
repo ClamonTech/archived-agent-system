@@ -14,6 +14,124 @@ logger = logging.getLogger(__name__)
 MAX_CHANGED_FILES = 20
 MAX_CHANGED_LINES = 2000
 
+# Dependency file → (install command args, lockfile variants)
+# Each entry: (dep_file, [(lockfile, cmd_with_lock, cmd_without_lock)])
+_DEP_INSTALLERS: list[tuple[str, list[tuple[str | None, list[str], list[str]]]]] = [
+    ("package.json", [
+        ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile"], ["pnpm", "install"]),
+        ("yarn.lock", ["yarn", "install", "--frozen-lockfile"], ["yarn", "install"]),
+        ("package-lock.json", ["npm", "ci"], ["npm", "install"]),
+        (None, ["npm", "install"], ["npm", "install"]),
+    ]),
+    ("requirements.txt", [
+        (None, ["pip", "install", "-r", "requirements.txt", "-q"], ["pip", "install", "-r", "requirements.txt", "-q"]),
+    ]),
+    ("pyproject.toml", []),  # handled specially (needs [project] section check)
+    ("go.mod", [
+        (None, ["go", "mod", "download"], ["go", "mod", "download"]),
+    ]),
+    ("Gemfile", [
+        (None, ["bundle", "install"], ["bundle", "install"]),
+    ]),
+    ("composer.json", [
+        (None, ["composer", "install"], ["composer", "install"]),
+    ]),
+]
+
+
+def _install_dependencies(repo_dir: Path) -> bool:
+    """Install dependencies if dep files changed in the last commit. Returns True on success."""
+    try:
+        diff_result = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
+            cwd=str(repo_dir), capture_output=True, text=True, timeout=10,
+        )
+        changed_files = set(diff_result.stdout.strip().splitlines())
+    except (subprocess.TimeoutExpired, Exception) as e:
+        logger.warning(f"  [deps] failed to get changed files: {e}")
+        return True  # don't block on git diff failure
+
+    if not changed_files:
+        return True
+
+    installed_any = False
+
+    # Handle package.json
+    if "package.json" in changed_files and (repo_dir / "package.json").exists():
+        for lockfile, cmd_with_lock, cmd_without_lock in _DEP_INSTALLERS[0][1]:
+            if lockfile is None or (repo_dir / lockfile).exists():
+                cmd = cmd_with_lock if lockfile and (repo_dir / lockfile).exists() else cmd_without_lock
+                if not _run_install(cmd, repo_dir):
+                    return False
+                installed_any = True
+                break
+
+    # Handle requirements.txt
+    if "requirements.txt" in changed_files and (repo_dir / "requirements.txt").exists():
+        if not _run_install(["pip", "install", "-r", "requirements.txt", "-q"], repo_dir):
+            return False
+        installed_any = True
+
+    # Handle pyproject.toml with [project] section
+    if "pyproject.toml" in changed_files and (repo_dir / "pyproject.toml").exists():
+        try:
+            content = (repo_dir / "pyproject.toml").read_text()
+            if "[project]" in content:
+                if not _run_install(["pip", "install", "-e", ".", "-q"], repo_dir):
+                    return False
+                installed_any = True
+        except OSError:
+            pass
+
+    # Handle go.mod
+    if "go.mod" in changed_files and (repo_dir / "go.mod").exists():
+        if not _run_install(["go", "mod", "download"], repo_dir):
+            return False
+        installed_any = True
+
+    # Handle Gemfile
+    if "Gemfile" in changed_files and (repo_dir / "Gemfile").exists():
+        if not _run_install(["bundle", "install"], repo_dir):
+            return False
+        installed_any = True
+
+    # Handle composer.json
+    if "composer.json" in changed_files and (repo_dir / "composer.json").exists():
+        if not _run_install(["composer", "install"], repo_dir):
+            return False
+        installed_any = True
+
+    # Cargo.toml — cargo test handles building, no explicit install needed
+    # Package.swift — swift build handles it, no explicit install needed
+
+    if not installed_any:
+        logger.info("  [deps] no dependency files changed, skipping install")
+
+    return True
+
+
+def _run_install(cmd: list[str], repo_dir: Path) -> bool:
+    """Run a single install command. Returns True on success."""
+    logger.info(f"  [deps] running: {' '.join(cmd)}")
+    try:
+        result = subprocess.run(
+            cmd, cwd=str(repo_dir),
+            capture_output=True, text=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning(f"  [deps TIMEOUT] {cmd[0]} exceeded 120s")
+        return False
+    except FileNotFoundError:
+        logger.warning(f"  [deps] {cmd[0]} not found, skipping")
+        return True  # tool not installed — don't block
+
+    if result.returncode != 0:
+        logger.warning(f"  [deps FAILED] {cmd[0]} exit {result.returncode}: {result.stderr[-300:]}")
+        return False
+
+    logger.info(f"  [deps] {cmd[0]} install succeeded")
+    return True
+
 
 class MergeConflict(Exception):
     pass
@@ -131,6 +249,11 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
         except RuntimeError:
             pass
         raise MergeConflict(f"Merge conflict on {branch}") from e
+
+    if not _install_dependencies(repo_dir):
+        logger.warning(f"  [reverting] #{issue_number}: dependency install failed")
+        _git("reset --hard HEAD~1", repo_dir)
+        raise RuntimeError(f"Dependency install failed after merging {branch} — reverted")
 
     lint_ok, lint_output = run_lint(repo_dir, timeout=smoke_test_timeout)
     if not lint_ok:

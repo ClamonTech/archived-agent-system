@@ -19,6 +19,30 @@ logger = logging.getLogger(__name__)
 
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
 
+_PHASE_PATTERN = re.compile(
+    r'###\s+(Phase\s+\d+[^:\n]*:\s*[^\n]+)\n(.*?)(?=###\s+Phase\s+\d+|$)',
+    re.DOTALL | re.IGNORECASE,
+)
+_STATUS_PATTERN = re.compile(r'status:\s*(\S+)', re.IGNORECASE)
+
+
+def _detect_current_phase(project_md_text: str) -> tuple[str | None, str | None]:
+    phases = _PHASE_PATTERN.findall(project_md_text)
+    if not phases:
+        return None, None
+    for name, body in phases:
+        status_match = _STATUS_PATTERN.search(body)
+        status = status_match.group(1).lower() if status_match else ""
+        if status == "in-progress":
+            return name.strip(), body.strip()
+    # No explicit in-progress — pick the first non-complete phase
+    for name, body in phases:
+        status_match = _STATUS_PATTERN.search(body)
+        status = status_match.group(1).lower() if status_match else ""
+        if status != "complete":
+            return name.strip(), body.strip()
+    return None, None
+
 
 def _planning_hash(issues: list[dict], file_tree: str, project_md: str) -> str:
     content = json.dumps(sorted([i["number"] for i in issues])) + str(file_tree) + str(project_md)
@@ -103,6 +127,15 @@ def plan_and_create_issues(repo: str, repo_dir: Path, max_open_issues: int = 30,
             )
     else:
         create_instruction = f"Create at most {slots} new issues. Order by dependency (foundational first)."
+        if project_goal:
+            phase_name, phase_desc = _detect_current_phase(project_goal)
+            if phase_name:
+                create_instruction += (
+                    f"\n\nCurrent milestone: {phase_name}\n"
+                    f"Scope: {phase_desc}\n"
+                    f"ONLY create issues within this milestone's scope. "
+                    f"Do not plan ahead to future milestones."
+                )
 
     pr_section = ""
     if open_prs:

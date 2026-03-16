@@ -166,7 +166,7 @@ def _detect_repo_context(repo_dir: Path) -> str:
 def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
                         open_prs: list[dict] | None = None,
                         rules: str = "") -> str:
-    from src.runner import _analyze_for_retry  # lazy to avoid circular import
+    from src.runner import _analyze_for_retry, _detect_failure_pattern  # lazy to avoid circular import
 
     number = issue["number"]
     title = issue["title"]
@@ -229,9 +229,27 @@ def _build_issue_prompt(repo: str, issue: dict, repo_dir: Path,
             if "❌ Failed" in c.get("body", "") or "❌ Merge failed" in c.get("body", "")
         ]
         if failure_comments:
+            # Stack all previous failure contexts
+            failure_stack = []
+            for i, fc in enumerate(failure_comments, 1):
+                failure_stack.append(f"### Attempt {i}\n{fc[:600]}")
+            stacked = "\n\n".join(failure_stack)
+
+            # Detect patterns across failures
+            pattern = _detect_failure_pattern(failure_comments)
+            pattern_section = ""
+            if pattern:
+                pattern_section = (
+                    f"\n\n--- ⚠️ STRUCTURAL ISSUE DETECTED ---\n{pattern}\n"
+                    "Do NOT retry the same approach. Change strategy fundamentally."
+                )
+
             analysis = _analyze_for_retry(number, title, body, failure_comments)
             parts.append(
                 f"\n\n--- PREVIOUS ATTEMPTS FAILED ({len(failure_comments)} attempt(s)) ---\n"
+                f"{stacked}"
+                f"{pattern_section}\n\n"
+                f"--- RETRY ANALYSIS ---\n"
                 f"{analysis}\n"
                 f"This is retry #{len(failure_comments) + 1}. Follow the guidance above."
             )

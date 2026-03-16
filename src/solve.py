@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import subprocess
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -188,6 +189,48 @@ def _estimate_complexity(issue: dict, retry_count: int) -> float:
         multiplier += 0.2
 
     return min(multiplier, 2.0)
+
+
+def _classify_failure_from_comment(comment: str) -> str:
+    """Extract a failure type from a structured failure comment."""
+    # Try structured "Error type:" field first
+    m = re.search(r'\*\*Error type:\*\*\s*(\S+)', comment)
+    if m:
+        return m.group(1)
+    # Fallback: infer from comment text
+    lower = comment.lower()
+    if "timed out" in lower or "timeout" in lower:
+        return "timeout"
+    if "smoke test" in lower or "test fail" in lower or "reverted" in lower:
+        return "test_failure"
+    if "merge conflict" in lower or "conflict" in lower:
+        return "merge_conflict"
+    if "stuck loop" in lower or "stuck" in lower:
+        return "stuck_loop"
+    if "quota" in lower or "rate limit" in lower:
+        return "quota"
+    if "suspicious" in lower or "hard reject" in lower:
+        return "security_reject"
+    if "parse" in lower or "cannot parse" in lower:
+        return "parse_error"
+    return "unknown"
+
+
+def _detect_failure_pattern(failure_comments: list[str]) -> str | None:
+    """Detect repeated failure patterns across attempts."""
+    error_types = [_classify_failure_from_comment(c) for c in failure_comments]
+    if len(error_types) < 2:
+        return None
+    counts = Counter(error_types)
+    most_common, count = counts.most_common(1)[0]
+    if count >= 2:
+        return (
+            f"The same error type '{most_common}' has occurred {count} times across "
+            f"{len(failure_comments)} attempts. This is likely a structural issue, "
+            f"not a transient failure. Consider: different approach, prerequisite "
+            f"check, or breaking the task down."
+        )
+    return None
 
 
 def _analyze_abandoned_issue(repo: str, number: int, title: str):
@@ -608,7 +651,13 @@ def process_issue(repo: str, issue: dict, repo_dir: Path,
         _log_event(repo, "issue_failed", {"number": number, "attempt": failures,
                                           "reason": str(e), "stuck": stuck})
         tail = _read_log_tail(log_path)
-        comment = f"## 🤖 Agent\n\n❌ Failed (attempt {failures}/{max_retries}): {e}"
+        error_type = _classify_failure_from_comment(str(e))
+        comment = (
+            f"## 🤖 Agent\n\n"
+            f"❌ Failed (attempt {failures}/{max_retries})\n"
+            f"**Error type:** {error_type}\n"
+            f"**Error:** {str(e)[:500]}"
+        )
         if stuck:
             comment += "\n\n⚠️ **Stuck loop detected** — agent appeared to repeat the same actions without progress."
             failures = max_retries

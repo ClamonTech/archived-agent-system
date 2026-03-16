@@ -39,6 +39,7 @@ from src.solve import (
     _parse_solve_response, _find_branch, _count_failures, _estimate_complexity,
     _solve_only, _resolve_conflicts_lightweight, _analyze_abandoned_issue,
     _analyze_for_retry, _extract_verify_command,
+    _classify_failure_from_comment, _detect_failure_pattern,
     LABEL_AUTOFIX, LABEL_AGENT, MAX_RETRIES,
 )
 from src.planner import plan_and_create_issues, _planning_hash

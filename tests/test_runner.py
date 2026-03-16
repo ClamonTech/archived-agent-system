@@ -1517,6 +1517,75 @@ def test_analyze_for_retry_opus_failure_falls_back(mock_ask):
     assert "different approach" in result.lower()
 
 
+# ── _classify_failure_from_comment / _detect_failure_pattern ──────────────────
+
+def test_classify_failure_from_comment_structured():
+    from src.solve import _classify_failure_from_comment
+    comment = "❌ Failed (attempt 1/3)\n**Error type:** test_failure\n**Error:** smoke test failed"
+    assert _classify_failure_from_comment(comment) == "test_failure"
+
+
+def test_classify_failure_from_comment_unstructured_timeout():
+    from src.solve import _classify_failure_from_comment
+    assert _classify_failure_from_comment("Agent timed out after 600s") == "timeout"
+
+
+def test_classify_failure_from_comment_unstructured_smoke():
+    from src.solve import _classify_failure_from_comment
+    assert _classify_failure_from_comment("smoke test failed: exit code 1") == "test_failure"
+
+
+def test_classify_failure_from_comment_unknown():
+    from src.solve import _classify_failure_from_comment
+    assert _classify_failure_from_comment("something weird happened") == "unknown"
+
+
+def test_detect_failure_pattern_same_error_twice():
+    from src.solve import _detect_failure_pattern
+    comments = [
+        "❌ Failed (attempt 1/3)\n**Error type:** test_failure\n**Error:** smoke test failed",
+        "❌ Failed (attempt 2/3)\n**Error type:** test_failure\n**Error:** smoke test failed again",
+    ]
+    result = _detect_failure_pattern(comments)
+    assert result is not None
+    assert "test_failure" in result
+    assert "2 times" in result
+    assert "structural issue" in result.lower()
+
+
+def test_detect_failure_pattern_diverse_errors():
+    from src.solve import _detect_failure_pattern
+    comments = [
+        "❌ Failed: timed out",
+        "❌ Failed: smoke test failed",
+    ]
+    result = _detect_failure_pattern(comments)
+    assert result is None
+
+
+def test_detect_failure_pattern_single_comment():
+    from src.solve import _detect_failure_pattern
+    assert _detect_failure_pattern(["❌ Failed: error"]) is None
+
+
+def test_detect_failure_pattern_empty():
+    from src.solve import _detect_failure_pattern
+    assert _detect_failure_pattern([]) is None
+
+
+def test_detect_failure_pattern_three_timeouts():
+    from src.solve import _detect_failure_pattern
+    comments = [
+        "Agent timed out after 600s",
+        "Agent timed out after 900s",
+        "Agent timed out after 1200s",
+    ]
+    result = _detect_failure_pattern(comments)
+    assert result is not None
+    assert "timeout" in result
+    assert "3 times" in result
+
+
 # ── _analyze_abandoned_issue ──────────────────────────────────────────────────
 
 @patch("src.solve.ask")

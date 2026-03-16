@@ -232,6 +232,8 @@ def main():
     parser.add_argument("--webhook", action="store_true", help="Webhook-triggered run — skip backoff and state checks")
     parser.add_argument("--force-plan", action="store_true", help="Force planning even if inputs are unchanged")
     parser.add_argument("--init", metavar="REPO", help="Auto-detect tech stack and generate config entry")
+    parser.add_argument("--create", metavar="REPO", help="Create a new repo and bootstrap it with PROJECT.md")
+    parser.add_argument("--description", help="Project description for --create (optional)")
     parser.add_argument("--validate", action="store_true", help="Validate config.yaml and exit")
     parser.add_argument("--max-tick-duration", type=int, help="Soft time limit per tick — no new issues after this, running agents finish (default: 1800s)")
     parser.add_argument("--loop", action="store_true", help="Run in daemon loop mode (repeats ticks, stops when idle)")
@@ -260,6 +262,11 @@ def main():
     if args.init:
         from src.init_repo import init_repo
         init_repo(args.init, args.config)
+        return
+
+    if args.create:
+        from src.bootstrap import bootstrap
+        bootstrap(args.create, description=args.description, config_path=args.config)
         return
 
     check_dependencies()
