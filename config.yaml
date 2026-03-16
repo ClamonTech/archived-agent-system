@@ -31,6 +31,7 @@ repos:
 
   - repo: ClamonTech/simon-website
     auto_merge: false
+    auto_tag: true
     max_parallel: 1
     max_open_issues: 15
     agent_timeout: 900
