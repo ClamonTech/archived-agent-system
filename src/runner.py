@@ -538,7 +538,7 @@ def _solve_auto_merge(repo, to_solve, repo_dir, model, agent_timeout, default_br
                       max_changed_files, max_changed_lines, smoke_test_timeout,
                       run_outcomes, reverted_count, start, max_tick_duration,
                       budget_usd_per_tick, issues_per_tick, max_parallel,
-                      skip_labels, _skip, _sequenced):
+                      skip_labels, _skip, _sequenced, auto_tag=False):
     """Auto-merge mode: parallel solve, merge-as-you-go, backfill."""
     logger.info(f"Processing {len(to_solve)} issues")
 
@@ -551,7 +551,8 @@ def _solve_auto_merge(repo, to_solve, repo_dir, model, agent_timeout, default_br
                                    eff_timeout, default_branch, rules=rules,
                                    max_changed_files=max_changed_files,
                                    max_changed_lines=max_changed_lines,
-                                   smoke_test_timeout=smoke_test_timeout)
+                                   smoke_test_timeout=smoke_test_timeout,
+                                   auto_tag=auto_tag)
             entry: dict = {"number": number, "title": issue["title"], "outcome": "solved"}
             if version:
                 entry["version"] = version
@@ -689,7 +690,8 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
         limits: dict | None = None, force_plan: bool = False,
         max_agent_timeout: int = 1200, budget_usd_per_tick: float | None = None,
         notifications: dict | None = None,
-        max_tick_duration: int = 1800):
+        max_tick_duration: int = 1800,
+        auto_tag: bool = False):
     start = time.time()
     started_at = datetime.now(timezone.utc)
     run_outcomes: list[dict] = []
@@ -853,7 +855,7 @@ def run(repo: str, max_parallel: int = 3, auto_merge: bool = True,
                 open_prs, rules, _max_retries, max_agent_timeout, _max_changed_files,
                 _max_changed_lines, _smoke_test_timeout, run_outcomes, reverted_count,
                 start, max_tick_duration, budget_usd_per_tick, issues_per_tick,
-                max_parallel, skip_labels, _skip, _sequenced,
+                max_parallel, skip_labels, _skip, _sequenced, auto_tag=auto_tag,
             )
         else:
             _solve_pr_mode(

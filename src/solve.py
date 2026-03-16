@@ -12,7 +12,7 @@ from pathlib import Path
 from src import gh, agents
 from src.agents import ClaudeQuotaError
 from src.claude import ask, _git
-from src.merge import _merge_branch, _create_pr, MergeConflict, MAX_CHANGED_FILES, MAX_CHANGED_LINES, _run_verify_command
+from src.merge import _merge_branch, _create_pr, MergeConflict, MAX_CHANGED_FILES, MAX_CHANGED_LINES, _run_verify_command, _auto_tag
 from src.prompts import _build_issue_prompt, _append_lesson
 from src.diff_security import DiffTooLarge, DiffSuspicious, _INJECTION_PATTERNS
 from src.logging_utils import _log_event, _read_log_tail, _detect_stuck_agent
@@ -515,7 +515,8 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
                  rules: str = "",
                  max_changed_files: int = MAX_CHANGED_FILES,
                  max_changed_lines: int = MAX_CHANGED_LINES,
-                 smoke_test_timeout: int = 120) -> str | None:
+                 smoke_test_timeout: int = 120,
+                 auto_tag: bool = False) -> str | None:
     """Merge a solved branch into default_branch. Must be called from the main thread only."""
     if _conflict_retries >= 3:
         raise RuntimeError("Merge conflict persisted after 3 re-solves")
@@ -549,7 +550,7 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
             return _merge_issue(repo, issue, branch, agent_result, repo_dir, model,
                          agent_timeout, default_branch, _conflict_retries + 1, rules=rules,
                          max_changed_files=max_changed_files, max_changed_lines=max_changed_lines,
-                         smoke_test_timeout=smoke_test_timeout)
+                         smoke_test_timeout=smoke_test_timeout, auto_tag=auto_tag)
 
         _log_event(repo, "conflict_resolve_failed", {"number": number, "method": "lightweight"})
         logger.warning(f"  [conflict] #{number}: re-solving from latest {default_branch}")
@@ -563,10 +564,15 @@ def _merge_issue(repo: str, issue: dict, branch: str, agent_result: str,
             return _merge_issue(repo, issue, new_branch, new_result, repo_dir, model, agent_timeout,
                          default_branch, _conflict_retries + 1, rules=rules,
                          max_changed_files=max_changed_files, max_changed_lines=max_changed_lines,
-                         smoke_test_timeout=smoke_test_timeout)
+                         smoke_test_timeout=smoke_test_timeout, auto_tag=auto_tag)
         return None
 
     _log_event(repo, "issue_merged", {"number": number, "branch": branch, "version": version})
+
+    # Auto-tag if configured
+    if auto_tag:
+        _auto_tag(repo_dir, repo)
+
     try:
         gh.comment(repo, number, f"## 🤖 Agent\n\nResolved and merged.\n\n{agent_result}")
         gh.add_label(repo, number, LABEL_DONE)

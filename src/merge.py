@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -285,6 +286,34 @@ def _merge_branch(branch: str, issue_number: int, repo_dir: Path, default_branch
         pass
 
     return branch
+
+
+def _auto_tag(repo_dir: Path, repo: str):
+    """Create the next patch version tag after a successful merge."""
+    try:
+        result = subprocess.run(
+            ["git", "describe", "--tags", "--abbrev=0"],
+            cwd=str(repo_dir), capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            current = result.stdout.strip()
+            m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)$', current)
+            if m:
+                major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                new_tag = f"v{major}.{minor}.{patch + 1}"
+            else:
+                new_tag = "v0.0.1"
+        else:
+            new_tag = "v0.0.1"
+    except Exception:
+        new_tag = "v0.0.1"
+
+    try:
+        _git(f"tag {new_tag}", repo_dir)
+        _git(f"push origin {new_tag}", repo_dir)
+        logger.info(f"  [auto-tag] created and pushed {new_tag}")
+    except RuntimeError as e:
+        logger.warning(f"  [auto-tag] failed: {e}")
 
 
 def _create_pr(repo: str, branch: str, issue_number: int, title: str,

@@ -54,6 +54,7 @@ _REPO_FIELD_TYPES: dict[str, type] = {
     "budget_usd_per_tick": float,
     "notifications": dict,
     "max_tick_duration": int,
+    "auto_tag": bool,
 }
 
 def validate_config(raw: dict) -> dict:
@@ -329,6 +330,7 @@ def main():
             budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
             notifications=repo_cfg.get("notifications", {}),
             max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
+            auto_tag=repo_cfg.get("auto_tag", False),
         )
 
         # Success — reset failure counter
@@ -377,30 +379,11 @@ def main():
     stop_mode = "continuous (never stops)" if continuous else "stop when idle"
     print(f"\n🔁 Loop started — every {interval_s}s, {stop_mode}")
 
-    _FILES_TO_CHECK = ["run.py", "src/runner.py", "src/agents.py", "src/claude.py", "src/gh.py"]
     consecutive_idle = 0
     tick = 1
 
     while not _stop.is_set():
-        # Self-update
-        try:
-            pull = subprocess.run(
-                ["git", "pull", "--rebase", "origin", "main"],
-                capture_output=True, text=True, timeout=30,
-            )
-            if "Already up to date" not in pull.stdout:
-                check = subprocess.run(
-                    [sys.executable, "-m", "py_compile"] + _FILES_TO_CHECK,
-                    capture_output=True, text=True,
-                )
-                if check.returncode == 0:
-                    logger.info("🔄 Updated agent-system code")
-                else:
-                    logger.warning(f"⚠️  Syntax error after pull, reverting")
-                    subprocess.run(["git", "checkout", "HEAD", "--"] + _FILES_TO_CHECK,
-                                   capture_output=True)
-        except Exception:
-            pass
+        # Version is pinned via container image tag — no self-update
 
         if _stop.is_set():
             break
@@ -430,6 +413,7 @@ def main():
                 budget_usd_per_tick=repo_cfg.get("budget_usd_per_tick"),
                 notifications=repo_cfg.get("notifications", {}),
                 max_tick_duration=args.max_tick_duration or repo_cfg.get("max_tick_duration", 1800),
+                auto_tag=repo_cfg.get("auto_tag", False),
             )
             state.consecutive_failures = 0
             state.last_success = now
