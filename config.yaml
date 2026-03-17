@@ -38,6 +38,15 @@ repos:
     max_tick_duration: 3600
     max_issues_created: 30
 
+  - repo: ClamonTech/clamontech-vps
+    auto_merge: false
+    auto_tag: true
+    max_parallel: 1
+    max_open_issues: 10
+    agent_timeout: 900
+    max_tick_duration: 1800
+    max_issues_created: 20
+
   - repo: ClamonTech/agent-system-tests
     auto_merge: false
     max_parallel: 2
